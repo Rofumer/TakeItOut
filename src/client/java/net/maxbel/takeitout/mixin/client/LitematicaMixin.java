@@ -1,6 +1,9 @@
 package net.maxbel.takeitout.mixin.client;
 
+import fi.dy.masa.litematica.config.Configs;
+import fi.dy.masa.litematica.config.Hotkeys;
 import fi.dy.masa.litematica.materials.MaterialCache;
+import fi.dy.masa.litematica.util.EntityUtils;
 import fi.dy.masa.litematica.util.RayTraceUtils;
 import fi.dy.masa.litematica.util.WorldUtils;
 import fi.dy.masa.litematica.world.SchematicWorldHandler;
@@ -8,6 +11,7 @@ import fi.dy.masa.litematica.world.WorldSchematic;
 import fi.dy.masa.malilib.util.InventoryUtils;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.maxbel.takeitout.Takeitout;
+import net.maxbel.takeitout.client.EasyPlaceWaitState;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.maxbel.takeitout.client.WorldContainerSources;
 import net.minecraft.client.Minecraft;
@@ -22,7 +26,6 @@ import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.HitResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.Mixin;
@@ -52,17 +55,6 @@ public class LitematicaMixin {
     private static final Set<String> MUSHROOM_BLOCK_IGNORED_PROPERTIES = Set.of("north", "south", "east", "west", "up", "down");
     @Unique
     private static final Set<String> REDSTONE_WIRE_IGNORED_PROPERTIES = Set.of("north", "south", "east", "west", "power");
-
-    @Unique private static int waitTicks = 0;
-    @Unique private static boolean waitingForItem = false;
-    @Unique private static BlockState waitingState = null;
-    @Unique private static int retryCount = 0;
-    @Unique private static int expectedWaitTicks = 40;
-    @Unique private static long requestTsMs = 0L;
-    @Unique private static BlockPos lastEasyPlacePos = null;
-    @Unique private static BlockState lastEasyPlaceTargetState = null;
-    @Unique private static boolean autoPlaceRetryInProgress = false;
-    @Unique private static boolean autoPlaceRetriedForCurrentWait = false;
 
     @Unique
     private static int computeExpectedWaitTicks(Minecraft mc) {
@@ -103,11 +95,38 @@ public class LitematicaMixin {
 
     @Inject(method = "doEasyPlaceAction", at = @At("HEAD"), cancellable = true, remap = false)
     private static void interceptMissingItem(Minecraft mc, CallbackInfoReturnable<InteractionResult> cir) {
-        if (mc == null || mc.player == null) {
+        if (mc == null || mc.player == null || mc.level == null) {
+            EasyPlaceWaitState.reset("context_null");
             return;
         }
 
-        BlockHitResult result = RayTraceUtils.traceToSchematicWorld(mc.player, 6, true, true);
+        if (!TakeitoutClient.AUTOTAKEOUT) {
+            EasyPlaceWaitState.reset("autotakeout_disabled");
+            return;
+        }
+
+        if (!Configs.Generic.EASY_PLACE_MODE.getBooleanValue()) {
+            EasyPlaceWaitState.reset("easy_place_disabled");
+            return;
+        }
+
+        double range = getValidBlockRange(mc);
+        RayTraceUtils.RayTraceWrapper traceWrapper;
+        if (Configs.Generic.EASY_PLACE_FIRST.getBooleanValue()) {
+            boolean targetFluids = Configs.InfoOverlays.INFO_OVERLAYS_TARGET_FLUIDS.getBooleanValue();
+            traceWrapper = RayTraceUtils.getGenericTrace(mc.level, mc.player, range, true, targetFluids, false);
+        } else {
+            traceWrapper = RayTraceUtils.getFurthestSchematicWorldTraceBeforeVanilla(mc.level, mc.player, range);
+        }
+
+        if (traceWrapper == null || traceWrapper.getHitType() != RayTraceUtils.RayTraceWrapper.HitType.SCHEMATIC_BLOCK) {
+            if (EasyPlaceWaitState.isWaiting() && !Hotkeys.EASY_PLACE_ACTIVATION.getKeybind().isKeybindHeld()) {
+                EasyPlaceWaitState.reset("no_schematic_hit");
+            }
+            return;
+        }
+
+        BlockHitResult result = traceWrapper.getBlockHitResult();
         if (result == null) {
             return;
         }
@@ -115,53 +134,69 @@ public class LitematicaMixin {
         BlockPos pos = result.getBlockPos();
         WorldSchematic schematic = SchematicWorldHandler.getSchematicWorld();
         if (schematic == null) {
+            EasyPlaceWaitState.reset("schematic_world_null");
             return;
         }
 
         BlockState state = schematic.getBlockState(pos);
         BlockState worldState = mc.level.getBlockState(pos);
-        ItemStack required = MaterialCache.getInstance().getRequiredBuildItemForState(state);
-        ItemStack inHand = mc.player.getMainHandItem();
-
-        if (!worldState.canBeReplaced()) {
+        if (state.isAir() || state.equals(worldState) || !worldState.canBeReplaced()) {
             return;
         }
 
-        if (waitingForItem && requestTsMs > 0
-                && System.currentTimeMillis() - requestTsMs > expectedWaitTicks * 50L * 3) {
-            LOGGER.debug(
-                    "[RMB_FLOW] wall-clock timeout: no easyPlaceOnUseTick fired, resetting wait. waitingState={}, elapsedMs={}",
-                    waitingState,
-                    System.currentTimeMillis() - requestTsMs
-            );
-            waitingForItem = false;
-            waitingState = null;
-            waitTicks = 0;
-            retryCount = 0;
-            autoPlaceRetriedForCurrentWait = false;
+        ItemStack required = MaterialCache.getInstance().getRequiredBuildItemForState(state, schematic, pos);
+        if (required.isEmpty()) {
+            return;
         }
 
-        if (waitingForItem && waitingState != null && !waitingState.equals(state)) {
+        long nowMs = System.currentTimeMillis();
+        if (EasyPlaceWaitState.isWallClockTimedOut(nowMs)) {
+            LOGGER.debug(
+                    "[RMB_FLOW] wall-clock timeout: no easyPlaceOnUseTick fired, resetting wait. waitingState={}, elapsedMs={}",
+                    EasyPlaceWaitState.getWaitingState(),
+                    nowMs - EasyPlaceWaitState.getRequestTsMs()
+            );
+            EasyPlaceWaitState.reset("wall_clock_timeout_in_intercept");
+        }
+
+        if (EasyPlaceWaitState.isWaiting()
+                && EasyPlaceWaitState.getWaitingState() != null
+                && !EasyPlaceWaitState.getWaitingState().equals(state)) {
             logVerbose(
                     "[RMB_FLOW] target changed while waiting: oldState={}, newState={}, oldPos={}, newPos={}. Resetting wait.",
-                    waitingState,
+                    EasyPlaceWaitState.getWaitingState(),
                     state,
-                    lastEasyPlacePos,
+                    EasyPlaceWaitState.getLastEasyPlacePos(),
                     pos
             );
-            waitingForItem = false;
-            waitingState = null;
-            waitTicks = 0;
-            retryCount = 0;
-            autoPlaceRetriedForCurrentWait = false;
+            EasyPlaceWaitState.reset("target_changed");
         }
 
         // We verify success against the exact target selected at action start.
-        lastEasyPlacePos = pos.immutable();
-        lastEasyPlaceTargetState = state;
+        EasyPlaceWaitState.setLastEasyPlaceTarget(pos, state);
 
-        if (required.isEmpty() || !inHand.is(required.getItem())) {
-            if (!required.isEmpty() && !waitingForItem) {
+        ItemStack inHand = mc.player.getMainHandItem();
+        if (EasyPlaceWaitState.isWaiting()) {
+            if (WorldContainerSources.consumeFailedResponse(required.copyWithCount(1))) {
+                LOGGER.debug("[RMB_FLOW] item request failed before retry: required={}", required);
+                EasyPlaceWaitState.reset("world_container_request_failed");
+                return;
+            }
+
+            int inventorySlot = InventoryUtils.findSlotWithItem(mc.player.containerMenu, required, true);
+            if (!inHand.is(required.getItem()) && inventorySlot != -1) {
+                InventoryUtils.swapItemToMainHand(required, mc);
+                inHand = mc.player.getMainHandItem();
+            }
+
+            if (inHand.is(required.getItem()) || EntityUtils.getUsedHandForItem(mc.player, required) != null) {
+                EasyPlaceWaitState.reset("item_ready_on_intercept");
+                return;
+            }
+        }
+
+        if (!inHand.is(required.getItem()) && EntityUtils.getUsedHandForItem(mc.player, required) == null) {
+            if (!EasyPlaceWaitState.isWaiting()) {
                 LOGGER.debug(
                         "[RMB_FLOW] missing required item: hologramPos={}, hologramState={}, worldState={}, required={}, inHand={}, selectedHotbarSlot={}",
                         pos,
@@ -171,27 +206,27 @@ public class LitematicaMixin {
                         inHand,
                         slotToHotbarHuman(mc.player.getInventory().getSelectedSlot())
                 );
-            } else if (required.isEmpty()) {
-                return;
-            }
-
-            if (!waitingForItem) {
                 logVerbose("[RMB_FLOW] requesting pick block for missing item");
                 WorldUtils.doSchematicWorldPickBlock(true, mc);
                 // Swap may be immediate (client-side inventory). Re-check before canceling.
                 inHand = mc.player.getMainHandItem();
-                if (!required.isEmpty() && inHand.is(required.getItem())) {
+                if (inHand.is(required.getItem()) || EntityUtils.getUsedHandForItem(mc.player, required) != null) {
                     logVerbose("[RMB_FLOW] item swapped immediately, proceeding without cancel. selectedHotbarSlot={}", slotToHotbarHuman(mc.player.getInventory().getSelectedSlot()));
                     return;
                 }
-                waitingForItem = true;
-                waitingState = state;
-                waitTicks = 0;
-                retryCount = 0;
-                expectedWaitTicks = computeExpectedWaitTicks(mc);
-                requestTsMs = System.currentTimeMillis();
-                autoPlaceRetriedForCurrentWait = false;
-                logVerbose("[RMB_FLOW] waiting started, expectedWaitTicks={}", expectedWaitTicks);
+
+                boolean asyncPending = !TakeitoutClient.awaitingStack.isEmpty()
+                        && TakeitoutClient.awaitingStack.is(required.getItem());
+                if (!EasyPlaceWaitState.shouldStartWait(false, asyncPending)) {
+                    LOGGER.debug(
+                            "[RMB_FLOW] required item unavailable in inventory/shulkers/world containers, not entering wait state: required={}",
+                            required
+                    );
+                    EasyPlaceWaitState.reset("item_unavailable");
+                    return;
+                }
+
+                EasyPlaceWaitState.startWait(state, computeExpectedWaitTicks(mc), nowMs);
             }
 
             cir.setReturnValue(InteractionResult.FAIL);
@@ -208,18 +243,21 @@ public class LitematicaMixin {
             remap = false
     )
     private static Minecraft checkItemAndTick(Minecraft client) {
-        if (waitingForItem && client != null && client.player != null && waitingState != null) {
-            if (requestTsMs > 0 && System.currentTimeMillis() - requestTsMs > expectedWaitTicks * 50L * 3) {
+        if (!TakeitoutClient.AUTOTAKEOUT) {
+            EasyPlaceWaitState.reset("autotakeout_disabled");
+            return client;
+        }
+
+        BlockState waitingState = EasyPlaceWaitState.getWaitingState();
+        if (EasyPlaceWaitState.isWaiting() && client != null && client.player != null && waitingState != null) {
+            long nowMs = System.currentTimeMillis();
+            if (EasyPlaceWaitState.isWallClockTimedOut(nowMs)) {
                 LOGGER.debug(
                         "[RMB_FLOW] checkItemAndTick wall-clock timeout: stale wait state cleared (likely reconnect). waitingState={}, elapsedMs={}",
                         waitingState,
-                        System.currentTimeMillis() - requestTsMs
+                        nowMs - EasyPlaceWaitState.getRequestTsMs()
                 );
-                waitingForItem = false;
-                waitingState = null;
-                waitTicks = 0;
-                retryCount = 0;
-                autoPlaceRetriedForCurrentWait = false;
+                EasyPlaceWaitState.reset("wall_clock_timeout");
                 return client;
             }
 
@@ -245,69 +283,60 @@ public class LitematicaMixin {
                         slotToHotbarHuman(client.player.getInventory().getSelectedSlot()),
                         inHand
                 );
-                waitingForItem = false;
-                waitingState = null;
-                waitTicks = 0;
-                retryCount = 0;
-                autoPlaceRetriedForCurrentWait = false;
+                EasyPlaceWaitState.reset("world_container_request_failed");
                 return client;
             }
 
             if (!required.isEmpty() && inHand.is(required.getItem())) {
-                if (!autoPlaceRetriedForCurrentWait
-                        && !autoPlaceRetryInProgress
-                        && lastEasyPlacePos != null
-                        && lastEasyPlaceTargetState != null
-                        && !arePlacementEquivalent(client.level.getBlockState(lastEasyPlacePos), lastEasyPlaceTargetState)) {
-                    autoPlaceRetriedForCurrentWait = true;
-                    autoPlaceRetryInProgress = true;
+                BlockPos lastPos = EasyPlaceWaitState.getLastEasyPlacePos();
+                BlockState lastTargetState = EasyPlaceWaitState.getLastEasyPlaceTargetState();
+                if (!EasyPlaceWaitState.hasAutoPlaceRetriedForCurrentWait()
+                        && !EasyPlaceWaitState.isAutoPlaceRetryInProgress()
+                        && lastPos != null
+                        && lastTargetState != null
+                        && !arePlacementEquivalent(client.level.getBlockState(lastPos), lastTargetState)) {
+                    EasyPlaceWaitState.setAutoPlaceRetriedForCurrentWait(true);
+                    EasyPlaceWaitState.setAutoPlaceRetryInProgress(true);
                     try {
                         InteractionResult retryResult = invokeDoEasyPlaceActionReflective(client);
                         logVerbose("[RMB_FLOW] auto place retry on item arrival: result={}", retryResult);
                     } finally {
-                        autoPlaceRetryInProgress = false;
+                        EasyPlaceWaitState.setAutoPlaceRetryInProgress(false);
                     }
                 }
 
                 logVerbose(
                         "[RMB_FLOW] required item arrived in hand: waitedTicks={}, retries={}, selectedHotbarSlot={}, mainHand={}",
-                        waitTicks,
-                        retryCount,
+                        EasyPlaceWaitState.getWaitTicks(),
+                        EasyPlaceWaitState.getRetryCount(),
                         slotToHotbarHuman(client.player.getInventory().getSelectedSlot()),
                         inHand
                 );
-                waitingForItem = false;
-                waitingState = null;
-                waitTicks = 0;
-                retryCount = 0;
-                autoPlaceRetriedForCurrentWait = false;
+                EasyPlaceWaitState.reset("item_arrived_in_hand");
             } else {
-                waitTicks++;
+                int currentWaitTicks = EasyPlaceWaitState.incrementWaitTicks();
+                int expectedWaitTicks = EasyPlaceWaitState.getExpectedWaitTicks();
+                int retryCount = EasyPlaceWaitState.getRetryCount();
 
-                if (retryCount == 0 && waitTicks >= jitter(expectedWaitTicks / 2, 10)) {
-                    logVerbose("[RMB_FLOW] retry pick block #1 at tick {}", waitTicks);
+                if (retryCount == 0 && currentWaitTicks >= jitter(expectedWaitTicks / 2, 10)) {
+                    logVerbose("[RMB_FLOW] retry pick block #1 at tick {}", currentWaitTicks);
                     WorldUtils.doSchematicWorldPickBlock(true, client);
-                    retryCount = 1;
-                } else if (retryCount == 1 && waitTicks >= jitter(expectedWaitTicks, 10)) {
-                    logVerbose("[RMB_FLOW] retry pick block #2 at tick {}", waitTicks);
+                    EasyPlaceWaitState.setRetryCount(1);
+                } else if (retryCount == 1 && currentWaitTicks >= jitter(expectedWaitTicks, 10)) {
+                    logVerbose("[RMB_FLOW] retry pick block #2 at tick {}", currentWaitTicks);
                     WorldUtils.doSchematicWorldPickBlock(true, client);
-                    retryCount = 2;
+                    EasyPlaceWaitState.setRetryCount(2);
                 }
 
-                int hardTimeout = expectedWaitTicks + Math.max(10, expectedWaitTicks / 2);
-                if (waitTicks >= hardTimeout) {
+                if (EasyPlaceWaitState.isTickTimedOut()) {
                     LOGGER.debug(
                             "[RMB_FLOW] timeout waiting item from shulker/world container: expectedWaitTicks={}, waitedTicks={}, retries={}, elapsedMs={}",
                             expectedWaitTicks,
-                            waitTicks,
-                            retryCount,
-                            (System.currentTimeMillis() - requestTsMs)
+                            currentWaitTicks,
+                            EasyPlaceWaitState.getRetryCount(),
+                            (System.currentTimeMillis() - EasyPlaceWaitState.getRequestTsMs())
                     );
-                    waitingForItem = false;
-                    waitingState = null;
-                    waitTicks = 0;
-                    retryCount = 0;
-                    autoPlaceRetriedForCurrentWait = false;
+                    EasyPlaceWaitState.reset("tick_timeout");
                 }
             }
         }
@@ -334,19 +363,24 @@ public class LitematicaMixin {
     @Inject(method = "doSchematicWorldPickBlock", at = @At("HEAD"), cancellable = true, remap = false)
     private static void doSchematicWorldPickBlockHook(boolean closest, Minecraft mc,
                                                       CallbackInfoReturnable<Boolean> cir) {
-        if (mc == null || mc.player == null) {
+        if (mc == null || mc.player == null || mc.level == null) {
             return;
         }
 
-        final int range = (int) getValidBlockRange(mc);
-        BlockHitResult hit = RayTraceUtils.traceToSchematicWorld(mc.player, range, true, true);
-
-        if (hit == null || hit.getType() != HitResult.Type.BLOCK) {
-            logVerbose("[RMB_FLOW] pick blocked: no valid schematic hit, hit={}", hit);
+        if (!TakeitoutClient.AUTOTAKEOUT) {
             return;
         }
 
-        BlockPos pos = hit.getBlockPos();
+        final double range = getValidBlockRange(mc);
+        BlockPos pos = closest
+                ? RayTraceUtils.getSchematicWorldTraceIfClosestNoFluids(mc.level, mc.player, range)
+                : RayTraceUtils.getFurthestSchematicWorldBlockBeforeVanilla(mc.level, mc.player, range, true);
+
+        if (pos == null) {
+            logVerbose("[RMB_FLOW] pick blocked: no valid schematic hit within range={}", range);
+            return;
+        }
+
         WorldSchematic world = SchematicWorldHandler.getSchematicWorld();
         if (world == null) {
             logVerbose("[RMB_FLOW] pick blocked: schematic world null");
@@ -430,9 +464,9 @@ public class LitematicaMixin {
 
         fi.dy.masa.litematica.util.InventoryUtils.schematicWorldPickBlock(required, pos, world, mc);
         logVerbose(
-            "[RMB_FLOW] schematicWorldPickBlock completed: selectedHotbarSlot={}, mainHandNow={}",
-            slotToHotbarHuman(mc.player.getInventory().getSelectedSlot()),
-            mc.player.getMainHandItem()
+                "[RMB_FLOW] schematicWorldPickBlock completed: selectedHotbarSlot={}, mainHandNow={}",
+                slotToHotbarHuman(mc.player.getInventory().getSelectedSlot()),
+                mc.player.getMainHandItem()
         );
 
         cir.setReturnValue(true);
@@ -445,13 +479,13 @@ public class LitematicaMixin {
             return;
         }
 
-        if (lastEasyPlacePos == null || lastEasyPlaceTargetState == null) {
+        BlockPos pos = EasyPlaceWaitState.getLastEasyPlacePos();
+        BlockState hologramState = EasyPlaceWaitState.getLastEasyPlaceTargetState();
+        if (pos == null || hologramState == null) {
             return;
         }
 
-        BlockPos pos = lastEasyPlacePos;
-        BlockState hologramState = lastEasyPlaceTargetState;
-        BlockState worldState = mc.level.getBlockState(lastEasyPlacePos);
+        BlockState worldState = mc.level.getBlockState(pos);
         boolean placed = arePlacementEquivalent(worldState, hologramState);
 
         if (!placed || cir.getReturnValue() == InteractionResult.FAIL) {
@@ -478,8 +512,7 @@ public class LitematicaMixin {
             );
         }
 
-        lastEasyPlacePos = null;
-        lastEasyPlaceTargetState = null;
+        EasyPlaceWaitState.clearLastEasyPlaceTarget();
     }
 
     @Unique

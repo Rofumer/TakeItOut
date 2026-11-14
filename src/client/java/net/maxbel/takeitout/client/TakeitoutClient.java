@@ -148,12 +148,15 @@ public class TakeitoutClient implements ClientModInitializer {
         );
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            boolean litematicaLoaded = FabricLoader.getInstance().isModLoaded("litematica");
             if (client.level != lastSourceWorld) {
                 WorldContainerSources.updateContext(client);
                 WorldContainerDumps.updateContext(client);
                 lastSourceWorld = client.level;
                 awaitingStack = ItemStack.EMPTY;
                 awaitingStackTicks = 0;
+                EasyPlaceWaitState.reset("world_changed");
+                EasyPlaceWaitState.clearLastEasyPlaceTarget();
                 TakeItOutHotkeys.clearBoxSelection();
                 WorldContainerReturnTracker.clear();
                 FireworkRefill.clear();
@@ -162,6 +165,8 @@ public class TakeitoutClient implements ClientModInitializer {
                     SERVER_SUPPORTS_CONTAINER_RETURN = false;
                 }
             }
+
+            EasyPlaceWaitState.tickClient(client, litematicaLoaded);
 
             if (client.player != null && !awaitingStack.isEmpty()) {
                 if (getSlotWithItem(client.player, awaitingStack.getItem()) != -1) {
@@ -190,6 +195,7 @@ public class TakeitoutClient implements ClientModInitializer {
         if (!success && !awaitingStack.isEmpty() && awaitingStack.is(stack.getItem())) {
             awaitingStack = ItemStack.EMPTY;
             awaitingStackTicks = 0;
+            EasyPlaceWaitState.reset("stack_response_failed");
             if (client.player != null) {
                 client.player.sendOverlayMessage(
                         Component.translatable("message.takeitout.item_not_found", stack.getDisplayName())
@@ -201,6 +207,10 @@ public class TakeitoutClient implements ClientModInitializer {
     public static void toggleAutoTakeout(Minecraft client) {
         AUTOTAKEOUT = !AUTOTAKEOUT;
         awaitingStack = ItemStack.EMPTY;
+        awaitingStackTicks = 0;
+        if (!AUTOTAKEOUT) {
+            EasyPlaceWaitState.reset("autotakeout_toggled_off");
+        }
         saveSettings();
 
         if (client.player != null) {

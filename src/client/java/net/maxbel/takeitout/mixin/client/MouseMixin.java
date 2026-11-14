@@ -66,15 +66,20 @@ public class MouseMixin {
             return;
         }
 
-        BlockHitResult schematicHit = RayTraceUtils.traceToSchematicWorld(this.minecraft.player, 5.0D, true, true);
-        if (schematicHit == null || schematicHit.getBlockPos() == null) {
+        double range = WorldUtils.getValidBlockRange(this.minecraft);
+        var schematicPos = RayTraceUtils.getSchematicWorldTraceIfClosestNoFluids(
+                this.minecraft.level,
+                this.minecraft.player,
+                range
+        );
+        if (schematicPos == null) {
             return;
         }
 
         SchematicBlockState st = new SchematicBlockState(
                 this.minecraft.level,
                 schematicWorld,
-                schematicHit.getBlockPos()
+                schematicPos
         );
 
         if (st.targetState == null || st.targetState.isAir()) {
