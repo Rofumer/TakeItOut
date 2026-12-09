@@ -20,18 +20,24 @@ public class TakeItOutMixinPlugin implements IMixinConfigPlugin {
             "net.maxbel.takeitout.mixin.client.TweakerooMixin", () -> FabricLoader.getInstance().isModLoaded("tweakeroo"),
             "net.maxbel.takeitout.mixin.client.PrinterMixin", () -> FabricLoader.getInstance().isModLoaded("litematica_printer"),
             "net.maxbel.takeitout.mixin.client.NewPrinterMixin", TakeItOutMixinPlugin::isModuleManagerPrinter,
-            "net.maxbel.takeitout.mixin.client.FluidRemovalAccessor", TakeItOutMixinPlugin::isModuleManagerPrinter);
+            "net.maxbel.takeitout.mixin.client.FluidRemovalAccessor", TakeItOutMixinPlugin::isModuleManagerPrinter,
+            "net.maxbel.takeitout.mixin.client.HanaPrinterMixin", TakeItOutMixinPlugin::isHanaPrinter);
 
     /**
      * Both the BiliXWhite printer and its Hana fork use the mod id {@code litematica-printer}. Only the
-     * BiliXWhite one has {@code ModuleManager}; Hana has no such class and requests items from TakeItOut
-     * itself (by reflection), so our printer mixins must stay off there. The class file is looked up as a
-     * resource so it is not loaded this early.
+     * BiliXWhite one has {@code ModuleManager}; Hana has {@code TakeItOutAdapter} instead. The class files
+     * are looked up as resources so they are not loaded this early.
      */
     public static boolean isModuleManagerPrinter() {
         return FabricLoader.getInstance().isModLoaded("litematica-printer")
                 && TakeItOutMixinPlugin.class.getClassLoader()
                 .getResource("me/aleksilassila/litematica/printer/handler/ModuleManager.class") != null;
+    }
+
+    public static boolean isHanaPrinter() {
+        return FabricLoader.getInstance().isModLoaded("litematica-printer")
+                && TakeItOutMixinPlugin.class.getClassLoader()
+                .getResource("me/aleksilassila/litematica/printer/integration/inventory/TakeItOutAdapter.class") != null;
     }
 
     @Override

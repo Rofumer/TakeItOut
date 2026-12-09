@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2
+
+### Fixed
+
+- **Litematica-Printer-Hana (RC10+) auto-takeout.** Restored automatic item extraction from shulker boxes and linked world containers while printing with Litematica-Printer-Hana.
+  - Hana's `TakeItOutAdapter` only observes `TakeitoutClient.awaitingStack` without sending extraction requests itself; TakeItOut now hooks `TakeItOutAdapter.request(MaterialRequest)` to initiate the extraction once per request token when Auto Take Out is enabled.
+  - Works across all Hana modules using `MaterialRequestCoordinator` (print, fluid removal, fill, cover, bedrock), while keeping BiliXWhite printer compatibility unchanged.
+
 ## 1.2.1
 
 ### Fixed
