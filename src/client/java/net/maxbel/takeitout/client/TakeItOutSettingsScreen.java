@@ -139,7 +139,9 @@ public class TakeItOutSettingsScreen extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor guiGraphics, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor guiGraphics) {
+        int mouseX = guiGraphics.mouseX();
+        int mouseY = guiGraphics.mouseY();
         guiGraphics.fill(0, 0, this.width, this.height, 0xAA101010);
         guiGraphics.centeredText(this.font, this.title, this.width / 2, 10, 0xFFFFFFFF);
 
@@ -151,7 +153,7 @@ public class TakeItOutSettingsScreen extends Screen {
             renderGroups(guiGraphics, mouseX, mouseY);
         }
 
-        super.extractRenderState(guiGraphics, mouseX, mouseY, partialTick);
+        super.extractRenderState(guiGraphics);
     }
 
     @Override
