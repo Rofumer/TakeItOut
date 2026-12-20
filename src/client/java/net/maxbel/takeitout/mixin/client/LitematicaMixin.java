@@ -475,7 +475,7 @@ public class LitematicaMixin {
             logVerbose("[RMB_FLOW] required item not in hand. direct inventory slot={}", slot);
 
             if (slot == -1) {
-                int shulkerSlot = getShulkerWithStack(mc.player.getInventory(), required);
+                int shulkerSlot = getShulkerWithStack(mc.player.getInventory(), required, true);
                 logVerbose("[RMB_FLOW] searching shulker with required item. shulkerSlot={}", shulkerSlot);
 
                 if (shulkerSlot != -1) {
@@ -489,8 +489,8 @@ public class LitematicaMixin {
 
                         if (!canSend) {
                             LOGGER.debug("[RMB_FLOW] cannot request shulker extract: payload channel unavailable");
-                        } else if (!TakeItOutFilters.ensureUnprotectedSelectedSlot(mc)) {
-                            LOGGER.debug("[RMB_FLOW] cannot request shulker extract: no usable hotbar slot (all protected)");
+                        } else if (!TakeItOutFilters.ensureSafeSelectedSlot(mc, shulkerSlot)) {
+                            LOGGER.debug("[RMB_FLOW] cannot request shulker extract: no usable hotbar slot (protected slots / source shulker)");
                         } else {
                             logVerbose(
                                     "[RMB_FLOW] requesting shulker extract: fromShulkerSlot={}, fromShulkerInnerSlot={}, expectedTargetHotbarSlot={}",
