@@ -11,12 +11,32 @@ import net.minecraft.world.level.block.ShulkerBoxBlock;
 
 public class Util {
 
+    /** Finds a shulker box containing the item; never the one in the selected hotbar slot. */
     public static int getShulkerWithStack(Inventory playerInventory, ItemStack stackReference) {
-        Player player = playerInventory.player;
+        return getShulkerWithStack(playerInventory, stackReference, false);
+    }
+
+    /**
+     * Finds a shulker box containing the item. Boxes outside the selected hotbar slot are preferred. With
+     * {@code allowSelected}, the box in the selected slot is used as a last resort; the caller must then select
+     * another hotbar slot before sending the request (see {@link TakeItOutFilters#ensureSafeSelectedSlot}),
+     * because the server rejects taking from the box held in the main hand.
+     */
+    public static int getShulkerWithStack(Inventory playerInventory, ItemStack stackReference, boolean allowSelected) {
         int selectedSlot = playerInventory.getSelectedSlot();
+        int found = findShulkerWithStack(playerInventory, stackReference, selectedSlot, -1);
+        if (found == -1 && allowSelected) {
+            found = findShulkerWithStack(playerInventory, stackReference, -1, selectedSlot);
+        }
+        return found;
+    }
+
+    /** @param skipSlot slot to ignore, or -1; @param onlySlot if not -1, only this slot is checked */
+    private static int findShulkerWithStack(Inventory playerInventory, ItemStack stackReference, int skipSlot, int onlySlot) {
+        Player player = playerInventory.player;
 
         for (int i = 0; i < getSize(playerInventory); ++i) {
-            if (i == selectedSlot) {
+            if (i == skipSlot || (onlySlot != -1 && i != onlySlot)) {
                 continue;
             }
 
