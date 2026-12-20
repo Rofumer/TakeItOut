@@ -126,7 +126,7 @@ public final class FireworkRefill {
         }
 
         if (!requested) {
-            requested = WorldContainerSources.requestStack(mc, reference, false);
+            requested = WorldContainerSources.requestStack(mc, reference, false, false, false);
         }
 
         if (requested && hand == InteractionHand.OFF_HAND) {

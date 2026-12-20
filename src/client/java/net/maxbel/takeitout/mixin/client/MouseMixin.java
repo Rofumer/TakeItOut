@@ -6,6 +6,7 @@ import fi.dy.masa.litematica.util.WorldUtils;
 import fi.dy.masa.litematica.world.SchematicWorldHandler;
 import fi.dy.masa.litematica.world.WorldSchematic;
 import net.maxbel.takeitout.client.SchematicBlockState;
+import net.maxbel.takeitout.client.TakeItOutFilters;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
@@ -57,6 +58,11 @@ public class MouseMixin {
             return;
         }
 
+        // Held item is on the user's ignore list (e.g. minecarts): let the right-click use it normally.
+        if (TakeItOutFilters.isIgnoredHeldItem(this.minecraft.player.getMainHandItem())) {
+            return;
+        }
+
         WorldSchematic schematicWorld = SchematicWorldHandler.getSchematicWorld();
         if (schematicWorld == null) {
             return;
@@ -87,6 +93,12 @@ public class MouseMixin {
         }
 
         if (st.currentState != null && st.targetState.equals(st.currentState)) {
+            return;
+        }
+
+        // A block is already there (e.g. a rail with a different shape): nothing could be placed at this
+        // position anyway, so don't swap the held item away. Same check as the Easy Place path.
+        if (st.currentState != null && !st.currentState.canBeReplaced()) {
             return;
         }
 

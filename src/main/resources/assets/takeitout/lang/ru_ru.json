@@ -9,5 +9,6 @@
   "takeitout.msg.stacked_shulker_skipped":"Действие отменено (Take It Out Mod): найден стак шалкеров",
   "message.takeitout.item_not_found": "Не найдено в контейнерах: %s",
   "tooltip.takeitout.take_stack": "ЛКМ: взять стак",
-  "tooltip.takeitout.take_single": "ПКМ: взять 1 предмет"
+  "tooltip.takeitout.take_single": "ПКМ: взять 1 предмет",
+  "takeitout.msg.no_free_hotbar_slot": "TakeItOut: нет доступного слота хотбара (все защищены)"
 }
