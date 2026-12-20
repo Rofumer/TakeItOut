@@ -72,25 +72,39 @@ public final class TakeItOutFilters {
     }
 
     /**
-     * Must be called right before a request is sent that makes the server put the taken item into the
-     * main hand. If the selected hotbar slot is protected (config {@link TakeItOutConfigs#PROTECTED_HOTBAR_SLOTS}),
-     * another hotbar slot is selected. The new selection is sent to the server immediately, so it arrives
-     * before the request.
-     *
-     * @return {@code false} if every usable hotbar slot is protected; the caller must then not send the request.
+     * Same as {@link #ensureSafeSelectedSlot(Minecraft, int)} for requests that don't take from a shulker box
+     * in the player's inventory (world containers, UI).
      */
     public static boolean ensureUnprotectedSelectedSlot(Minecraft mc) {
+        return ensureSafeSelectedSlot(mc, -1);
+    }
+
+    /**
+     * Must be called right before a request is sent that makes the server put the taken item into the
+     * main hand. Selects another hotbar slot if the selected one
+     * <ul>
+     *     <li>is protected (config {@link TakeItOutConfigs#PROTECTED_HOTBAR_SLOTS}), or</li>
+     *     <li>holds the shulker box the item is taken from ({@code sourceShulkerSlot}); the server rejects
+     *     taking from the box held in the main hand.</li>
+     * </ul>
+     * The new selection is sent to the server immediately, so it arrives before the request.
+     *
+     * @param sourceShulkerSlot inventory slot of the source shulker box, or -1 if there is none
+     * @return {@code false} if no suitable hotbar slot exists; the caller must then not send the request.
+     */
+    public static boolean ensureSafeSelectedSlot(Minecraft mc, int sourceShulkerSlot) {
         if (mc == null || mc.player == null) {
             return true;
         }
 
         LocalPlayer player = mc.player;
         Inventory inventory = player.getInventory();
-        if (!isProtectedHotbarSlot(inventory.getSelectedSlot())) {
+        int selected = inventory.getSelectedSlot();
+        if (!isProtectedHotbarSlot(selected) && selected != sourceShulkerSlot) {
             return true;
         }
 
-        int target = findAllowedHotbarSlot(inventory);
+        int target = findAllowedHotbarSlot(inventory, sourceShulkerSlot);
         if (target == -1) {
             player.sendOverlayMessage(Component.translatable("takeitout.msg.no_free_hotbar_slot"));
             return false;
@@ -105,12 +119,12 @@ public final class TakeItOutFilters {
     }
 
     /** Preference: empty slot, then a slot holding a normal block, then any other unprotected slot. */
-    private static int findAllowedHotbarSlot(Inventory inventory) {
+    private static int findAllowedHotbarSlot(Inventory inventory, int excludedSlot) {
         int blockSlot = -1;
         int anySlot = -1;
 
         for (int i = 0; i < HOTBAR_SIZE; i++) {
-            if (isProtectedHotbarSlot(i)) {
+            if (i == excludedSlot || isProtectedHotbarSlot(i)) {
                 continue;
             }
 

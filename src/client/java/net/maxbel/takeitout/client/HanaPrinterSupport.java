@@ -148,12 +148,12 @@ public final class HanaPrinterSupport {
             return false;
         }
 
-        int shulker = getShulkerWithStack(mc.player.getInventory(), stack);
+        int shulker = getShulkerWithStack(mc.player.getInventory(), stack, true);
         if (shulker != -1 && ClientPlayNetworking.canSend(Takeitout.GetShulkerStackPayload.ID)) {
             Container shInv = getInventoryFromShulker(mc.player.getInventory().getItem(shulker));
             int slot = getSlotWithStack(shInv, stack);
             if (slot != -1) {
-                if (!TakeItOutFilters.ensureUnprotectedSelectedSlot(mc)) {
+                if (!TakeItOutFilters.ensureSafeSelectedSlot(mc, shulker)) {
                     return false;
                 }
                 TakeitoutClient.awaitingStack = stack.copyWithCount(1);

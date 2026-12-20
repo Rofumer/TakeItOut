@@ -47,13 +47,13 @@ public abstract class PickBlockMixin {
         Inventory inventory = player.getInventory();
         if (inventory.findSlotMatchingItem(stack) != -1) return;
 
-        int shulker = Util.getShulkerWithStack(inventory, stack);
+        int shulker = Util.getShulkerWithStack(inventory, stack, true);
         if (shulker != -1) {
             int inner = Util.getSlotWithStack(
                     ItemStackInventory.getInventoryFromShulker(inventory.getItem(shulker)),
                     stack
             );
-            if (inner != -1 && TakeItOutFilters.ensureUnprotectedSelectedSlot(Minecraft.getInstance())) {
+            if (inner != -1 && TakeItOutFilters.ensureSafeSelectedSlot(Minecraft.getInstance(), shulker)) {
                 ClientPlayNetworking.send(new Takeitout.GetShulkerStackPayload(inner, shulker, TakeitoutClient.TAKE_SINGLE_ITEM_MODE));
             }
         } else {
