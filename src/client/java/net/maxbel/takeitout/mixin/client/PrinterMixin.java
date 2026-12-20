@@ -6,6 +6,7 @@ import me.aleksilassila.litematica.printer.Printer;
 import me.aleksilassila.litematica.printer.SchematicBlockState;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.maxbel.takeitout.Takeitout;
+import net.maxbel.takeitout.client.TakeItOutFilters;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.maxbel.takeitout.client.WorldContainerSources;
 import net.minecraft.client.Minecraft;
@@ -70,6 +71,9 @@ public abstract class PrinterMixin {
                     Container shInv = getInventoryFromShulker(player.getInventory().getItem(shulker));
                     slot = getSlotWithStack(shInv, itemStack);
                     if (slot != -1) {
+                        if (!TakeItOutFilters.ensureUnprotectedSelectedSlot(Minecraft.getInstance())) {
+                            break;
+                        }
                         awaitingStack = itemStack.copyWithCount(1);
                         ClientPlayNetworking.send(new Takeitout.GetShulkerStackPayload(slot, shulker, TakeitoutClient.SHULKER_SINGLE_ITEM_MODE));
                         break;

@@ -494,6 +494,15 @@ public final class WorldContainerSources {
     }
 
     public static boolean requestStack(Minecraft client, ItemStack required, boolean singleItemMode, boolean fromUi) {
+        return requestStack(client, required, singleItemMode, fromUi, true);
+    }
+
+    /**
+     * @param protectHotbar if {@code true}, a protected selected hotbar slot is swapped for an allowed one
+     *                      before sending (see {@link TakeItOutFilters#ensureUnprotectedSelectedSlot}).
+     *                      Refill flows that put the same item back into the slot it ran out in pass {@code false}.
+     */
+    public static boolean requestStack(Minecraft client, ItemStack required, boolean singleItemMode, boolean fromUi, boolean protectHotbar) {
         if (client == null || client.player == null || client.level == null || required == null || required.isEmpty()) return false;
         List<Takeitout.WorldContainerSource> sources = getLinkedSourceReferencesSnapshot();
         if (sources.isEmpty()) {
@@ -501,6 +510,7 @@ public final class WorldContainerSources {
             return false;
         }
         if (isCoolingDownAfterFailure(required)) return false;
+        if (protectHotbar && !TakeItOutFilters.ensureUnprotectedSelectedSlot(client)) return false;
         LOGGER.debug("World container request: required={}, sources={}, singleItemMode={}", required, sources.size(), singleItemMode);
         TakeitoutClient.awaitingStack = required.copyWithCount(1);
 

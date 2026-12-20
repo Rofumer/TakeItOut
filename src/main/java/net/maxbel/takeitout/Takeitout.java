@@ -26,7 +26,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.stats.Stats;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.block.BarrelBlock;
@@ -44,6 +46,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -74,6 +77,8 @@ public class Takeitout implements ModInitializer {
      * disconnect.
      */
     private static final Map<UUID, Map<String, List<ItemStack>>> DISPLACED_ITEMS = new HashMap<>();
+    // Per player: when each block type was last used, measured in TakeItOut shulker requests (see ItemUsageTracker).
+    private static final Map<UUID, ItemUsageTracker> ITEM_USAGE = new HashMap<>();
 
     public record GetShulkerStackPayload(int slot, int shulker, boolean singleItemMode) implements CustomPacketPayload {
         public static final CustomPacketPayload.Type<GetShulkerStackPayload> ID =
@@ -525,7 +530,10 @@ public class Takeitout implements ModInitializer {
             sender.sendPacket(new SharedGroupsListPayload(loadSharedGroups()));
         });
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) ->
-                server.execute(() -> DISPLACED_ITEMS.remove(handler.getPlayer().getUUID()))
+                server.execute(() -> {
+                    DISPLACED_ITEMS.remove(handler.getPlayer().getUUID());
+                    ITEM_USAGE.remove(handler.getPlayer().getUUID());
+                })
         );
     }
 
@@ -665,6 +673,9 @@ public class Takeitout implements ModInitializer {
             return;
         }
 
+        ItemUsageTracker usage = ITEM_USAGE.computeIfAbsent(player.getUUID(), id -> new ItemUsageTracker());
+        usage.update(player);
+
         ItemContainerContents contents = shulker.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY);
         List<ItemStack> itemStacks = copyContainerContents(contents);
 
@@ -690,51 +701,210 @@ public class Takeitout implements ModInitializer {
             itemStacks.set(slotInShulker, remainingInShulker.isEmpty() ? ItemStack.EMPTY : remainingInShulker);
             shulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(itemStacks));
 
+            usage.markUsed(extracted.getItem());
             player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
             syncPlayerInventory(player);
             return;
         }
 
-        int freeSlot = player.getInventory().getFreeSlot();
+        int freeSlot = findFreeSlotMainInventoryFirst(player);
 
         if (freeSlot != -1) {
             itemStacks.set(slotInShulker, remainingInShulker.isEmpty() ? ItemStack.EMPTY : remainingInShulker);
             shulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(itemStacks));
 
             player.getInventory().setItem(freeSlot, currentMainHand);
+            usage.markUsed(extracted.getItem());
             player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
             syncPlayerInventory(player);
             return;
         }
 
-        if (!remainingInShulker.isEmpty() && canReplaceInventoryItem(currentMainHand)) {
-            itemStacks.set(slotInShulker, remainingInShulker);
-            ItemStack leftover = insertIntoShulker(itemStacks, currentMainHand);
-            if (leftover.isEmpty()) {
-                shulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(itemStacks));
-                player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
-                syncPlayerInventory(player);
-                return;
+        // Inventory is full: one block has to go into a shulker box to make room.
+        // From here on, the source shulker's pending contents (itemStacks) already reflect the extraction.
+        itemStacks.set(slotInShulker, remainingInShulker.isEmpty() ? ItemStack.EMPTY : remainingInShulker);
+        List<ShulkerTarget> targets = collectShulkerTargets(player, shulkerSlot, itemStacks);
+
+        // Candidates: normal blocks only (never tools, weapons, shulker boxes, ...). Main inventory before
+        // hotbar, then least recently used first; ties keep the old order (last inventory slot first).
+        int invSize = Math.min(36, player.getInventory().getContainerSize());
+        List<Integer> victims = new ArrayList<>();
+        for (int i = invSize - 1; i >= 0; --i) {
+            if (canReplaceInventoryItem(player.getInventory().getItem(i))) {
+                victims.add(i);
             }
         }
+        victims.sort(Comparator
+                .comparingInt((Integer i) -> i < HOTBAR_SIZE ? 1 : 0)
+                .thenComparingLong(i -> usage.lastUsed(player.getInventory().getItem(i).getItem())));
 
-        if (remainingInShulker.isEmpty()) {
-            for (int i = Math.min(36, player.getInventory().getContainerSize()) - 1; i >= 0; --i) {
-                ItemStack item = player.getInventory().getItem(i);
+        for (int i : victims) {
+            ItemStack item = player.getInventory().getItem(i);
+            if (!stashIntoBestShulker(player, shulkerSlot, targets, item.copy())) {
+                continue;
+            }
 
-                if (!canReplaceInventoryItem(item)) {
+            player.getInventory().setItem(i, currentMainHand);
+            usage.markUsed(extracted.getItem());
+            player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
+            syncPlayerInventory(player);
+            return;
+        }
+
+        player.sendOverlayMessage(Component.literal("TakeItOut: inventory full and no shulker box has room for a block"));
+    }
+
+    private static final int HOTBAR_SIZE = 9;
+
+    /** Like {@code Inventory.getFreeSlot()}, but prefers the main inventory so the hotbar stays as it is. */
+    private static int findFreeSlotMainInventoryFirst(ServerPlayer player) {
+        int size = Math.min(36, player.getInventory().getContainerSize());
+        for (int i = HOTBAR_SIZE; i < size; i++) {
+            if (player.getInventory().getItem(i).isEmpty()) {
+                return i;
+            }
+        }
+        for (int i = 0; i < Math.min(HOTBAR_SIZE, size); i++) {
+            if (player.getInventory().getItem(i).isEmpty()) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * A shulker box that may receive a stashed block. {@code contents} is a private copy (for the source box:
+     * its pending contents after the extraction); it is only written back by {@link #stashIntoBestShulker}.
+     */
+    private record ShulkerTarget(int slot, List<ItemStack> contents, Set<Item> types) {
+    }
+
+    /**
+     * Collects the possible target boxes once per request. Excluded: the selected hotbar slot (the main hand
+     * is overwritten afterwards, so anything written into a box held there would be lost) and stacked boxes
+     * (changing them would change every box of the stack).
+     */
+    private static List<ShulkerTarget> collectShulkerTargets(ServerPlayer player, int sourceShulkerSlot, List<ItemStack> sourceStacks) {
+        int size = Math.min(36, player.getInventory().getContainerSize());
+        int selected = player.getInventory().getSelectedSlot();
+
+        // The source box is always among these: the request handler only accepts sources in slots 0-35.
+        List<ShulkerTarget> targets = new ArrayList<>();
+        for (int i = 0; i < size; i++) {
+            if (i == selected) {
+                continue;
+            }
+
+            List<ItemStack> contents;
+            if (i == sourceShulkerSlot) {
+                contents = sourceStacks;
+            } else {
+                ItemStack candidate = player.getInventory().getItem(i);
+                if (!isShulkerItem(candidate) || candidate.getCount() != 1) {
                     continue;
                 }
-
-                itemStacks.set(slotInShulker, item.copy());
-                shulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(itemStacks));
-
-                player.getInventory().setItem(i, currentMainHand);
-                player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
-                syncPlayerInventory(player);
-                return;
+                contents = copyContainerContents(candidate.getOrDefault(DataComponents.CONTAINER, ItemContainerContents.EMPTY));
             }
+
+            Set<Item> types = new HashSet<>();
+            for (ItemStack stack : contents) {
+                if (!stack.isEmpty()) {
+                    types.add(stack.getItem());
+                }
+            }
+            targets.add(new ShulkerTarget(i, contents, types));
         }
+        return targets;
+    }
+
+    /**
+     * Puts {@code toStash} completely into the best of the given shulker boxes and commits both that box and
+     * the source box (whose pending contents are {@code sourceStacks}). Nothing is changed if no box can take
+     * the whole stack.
+     * <p>
+     * Order of preference:
+     * <ol>
+     *     <li>a box that already contains this item (the one with the most of it),</li>
+     *     <li>the source box the extracted item came from,</li>
+     *     <li>any other box with room (the one with the fewest different item types).</li>
+     * </ol>
+     */
+    private static boolean stashIntoBestShulker(ServerPlayer player, int sourceShulkerSlot, List<ShulkerTarget> targets, ItemStack toStash) {
+        if (toStash.isEmpty()) {
+            return false;
+        }
+
+        ShulkerTarget best = null;
+        int bestTier = Integer.MAX_VALUE;
+        long bestScore = Long.MIN_VALUE;
+        List<ItemStack> bestResult = null;
+
+        for (ShulkerTarget target : targets) {
+            int sameItemCount = 0;
+            if (target.types().contains(toStash.getItem())) {
+                for (ItemStack stack : target.contents()) {
+                    if (ItemStack.isSameItem(stack, toStash)) {
+                        sameItemCount += stack.getCount();
+                    }
+                }
+            }
+
+            int tier;
+            long score;
+            if (sameItemCount > 0) {
+                tier = 0;
+                score = sameItemCount;
+            } else if (target.slot() == sourceShulkerSlot) {
+                tier = 1;
+                score = 0;
+            } else {
+                tier = 2;
+                score = -target.types().size();
+            }
+
+            if (tier > bestTier || (tier == bestTier && score <= bestScore)) {
+                continue;
+            }
+
+            List<ItemStack> simulated = copyStacks(target.contents());
+            if (!insertIntoShulker(simulated, toStash).isEmpty()) {
+                continue;
+            }
+
+            best = target;
+            bestTier = tier;
+            bestScore = score;
+            bestResult = simulated;
+        }
+
+        if (best == null) {
+            return false;
+        }
+
+        ItemStack sourceShulker = player.getInventory().getItem(sourceShulkerSlot);
+        if (best.slot() == sourceShulkerSlot) {
+            sourceShulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(bestResult));
+        } else {
+            List<ItemStack> sourceStacks = targets.stream()
+                    .filter(t -> t.slot() == sourceShulkerSlot)
+                    .map(ShulkerTarget::contents)
+                    .findFirst()
+                    .orElse(null);
+            if (sourceStacks == null) {
+                return false; // cannot happen: the source box is never excluded (it is not the selected slot)
+            }
+            sourceShulker.set(DataComponents.CONTAINER, ItemContainerContents.fromItems(sourceStacks));
+            player.getInventory().getItem(best.slot()).set(DataComponents.CONTAINER, ItemContainerContents.fromItems(bestResult));
+        }
+        return true;
+    }
+
+    private static List<ItemStack> copyStacks(List<ItemStack> stacks) {
+        List<ItemStack> copy = new ArrayList<>(stacks.size());
+        for (ItemStack stack : stacks) {
+            copy.add(stack.copy());
+        }
+        return copy;
     }
 
     private static void handleGetWorldContainerStackPayload(ServerPlayer player, GetWorldContainerStackPayload payload) {
@@ -1791,6 +1961,47 @@ public class Takeitout implements ModInitializer {
             LedgerCompat.logItemInsert(player, world, BlockPos.of(source.position()), stack);
         } catch (RuntimeException | LinkageError e) {
             LOGGER.warn("Failed to log a TakeItOut item insertion to Ledger", e);
+        }
+    }
+
+    /**
+     * Approximates "when was this block last used" without any mixin: Minecraft already counts per player how
+     * often each item was used (placing a block counts). At every TakeItOut shulker request the counts of the
+     * blocks in the inventory are compared with the previous request; a changed count means "used since then".
+     * Time is measured in requests, which is precise enough to tell often-used from long-unused blocks.
+     */
+    private static final class ItemUsageTracker {
+        private long requestNumber = 0;
+        private final Map<Item, Integer> lastCount = new HashMap<>();
+        private final Map<Item, Long> lastUsedAt = new HashMap<>();
+
+        void update(ServerPlayer player) {
+            requestNumber++;
+            int size = Math.min(36, player.getInventory().getContainerSize());
+            for (int i = 0; i < size; i++) {
+                ItemStack stack = player.getInventory().getItem(i);
+                if (stack.isEmpty() || !(stack.getItem() instanceof BlockItem)) {
+                    continue;
+                }
+
+                Item item = stack.getItem();
+                int count = player.getStats().getValue(Stats.ITEM_USED.get(item));
+                Integer previous = lastCount.put(item, count);
+                // New in the inventory, or used since the last request: counts as "just used".
+                if (previous == null || previous != count) {
+                    lastUsedAt.put(item, requestNumber);
+                }
+            }
+        }
+
+        /** Taken out by TakeItOut: treat as just used so it is not stashed again right away. */
+        void markUsed(Item item) {
+            lastUsedAt.put(item, requestNumber);
+        }
+
+        /** Higher = used (or taken, or first seen) more recently. */
+        long lastUsed(Item item) {
+            return lastUsedAt.getOrDefault(item, 0L);
         }
     }
 }

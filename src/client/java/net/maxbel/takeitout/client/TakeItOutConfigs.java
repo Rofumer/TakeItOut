@@ -3,6 +3,7 @@ package net.maxbel.takeitout.client;
 import fi.dy.masa.malilib.config.IConfigBase;
 import fi.dy.masa.malilib.config.options.ConfigBoolean;
 import fi.dy.masa.malilib.config.options.ConfigColor;
+import fi.dy.masa.malilib.config.options.ConfigString;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,6 +34,16 @@ public final class TakeItOutConfigs {
             false
     );
 
+    public static final ConfigString PROTECTED_HOTBAR_SLOTS = new ConfigString(
+            "protectedHotbarSlots",
+            ""
+    );
+
+    public static final ConfigString IGNORED_HELD_ITEMS = new ConfigString(
+            "ignoredHeldItems",
+            ""
+    );
+
     // Everything in this list is what TakeItOutConfigHandler reads and writes, so a config that is not
     // here silently loses its value on restart.
     public static final List<IConfigBase> GENERIC_LIST = List.of(
@@ -40,7 +51,9 @@ public final class TakeItOutConfigs {
             BOX_SELECT_CREATES_NEW_GROUP,
             RETURN_TO_CONTAINER_WHEN_FULL,
             REFILL_FIREWORKS,
-            EASY_PLACE_REQUIRES_AUTO_TAKE_OUT
+            EASY_PLACE_REQUIRES_AUTO_TAKE_OUT,
+            PROTECTED_HOTBAR_SLOTS,
+            IGNORED_HELD_ITEMS
     );
 
     public static final List<IConfigBase> SETTINGS_LIST;
@@ -65,6 +78,14 @@ public final class TakeItOutConfigs {
         EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setPrettyName("Easy Place Requires Auto Take Out");
         EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setTranslatedName("Easy Place Requires Auto Take Out");
         EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setComment("When enabled, Litematica Easy Place and schematic pick-block only pull items from shulkers and linked containers while Auto Take Out is ON.");
+
+        PROTECTED_HOTBAR_SLOTS.setPrettyName("Protected Hotbar Slots");
+        PROTECTED_HOTBAR_SLOTS.setTranslatedName("Protected Hotbar Slots");
+        PROTECTED_HOTBAR_SLOTS.setComment("Comma-separated hotbar slots (1-9), e.g. \"1,3,9\". A taken item never replaces the item in a protected slot: if a protected slot is selected, TakeItOut switches to another hotbar slot first. Empty = all slots allowed. Firework and Tweakeroo restocking of the same item are not affected. Note: when the inventory is full, a block lying in a protected slot may still be stashed into a shulker box (hotbar blocks are stashed last).");
+
+        IGNORED_HELD_ITEMS.setPrettyName("Ignored Held Items");
+        IGNORED_HELD_ITEMS.setTranslatedName("Ignored Held Items");
+        IGNORED_HELD_ITEMS.setComment("Comma-separated item IDs. While one of these is in the main hand, a right-click in a schematic (Auto Take Out without Easy Place) does not swap in the schematic block, so the item is used normally. Example: \"minecraft:minecart,minecraft:hopper_minecart\". The \"minecraft:\" prefix may be omitted.");
 
         List<IConfigBase> settings = new ArrayList<>();
         settings.addAll(GENERIC_LIST);
