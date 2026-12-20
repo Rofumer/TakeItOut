@@ -30,7 +30,7 @@ public final class TakeItOutConfigs {
 
     public static final ConfigBoolean EASY_PLACE_REQUIRES_AUTO_TAKE_OUT = new ConfigBoolean(
             "easyPlaceRequiresAutoTakeOut",
-            true
+            false
     );
 
     // Everything in this list is what TakeItOutConfigHandler reads and writes, so a config that is not
@@ -64,7 +64,7 @@ public final class TakeItOutConfigs {
 
         EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setPrettyName("Easy Place Requires Auto Take Out");
         EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setTranslatedName("Easy Place Requires Auto Take Out");
-        EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setComment("When enabled, Litematica Easy Place and schematic pick-block only pull items from shulkers and linked containers while Auto Take Out is ON. Disable to restore the pre-1.2.1 behavior.");
+        EASY_PLACE_REQUIRES_AUTO_TAKE_OUT.setComment("When enabled, Litematica Easy Place and schematic pick-block only pull items from shulkers and linked containers while Auto Take Out is ON.");
 
         List<IConfigBase> settings = new ArrayList<>();
         settings.addAll(GENERIC_LIST);
