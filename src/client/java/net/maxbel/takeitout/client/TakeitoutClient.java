@@ -208,7 +208,7 @@ public class TakeitoutClient implements ClientModInitializer {
         AUTOTAKEOUT = !AUTOTAKEOUT;
         awaitingStack = ItemStack.EMPTY;
         awaitingStackTicks = 0;
-        if (!AUTOTAKEOUT) {
+        if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             EasyPlaceWaitState.reset("autotakeout_toggled_off");
         }
         saveSettings();

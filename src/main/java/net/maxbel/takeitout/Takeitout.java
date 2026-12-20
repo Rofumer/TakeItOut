@@ -652,12 +652,14 @@ public class Takeitout implements ModInitializer {
         int shulkerSlot = payload.shulker();
         boolean singleItemMode = payload.singleItemMode();
 
-        if (!isValidInventorySlot(player, shulkerSlot)) {
+        if (!isValidInventorySlot(player, shulkerSlot)
+                || shulkerSlot >= Math.min(36, player.getInventory().getContainerSize())
+                || shulkerSlot == player.getInventory().getSelectedSlot()) {
             return;
         }
 
         ItemStack shulker = player.getInventory().getItem(shulkerSlot);
-        if (shulker.isEmpty() || !isShulkerItem(shulker)) {
+        if (shulker.isEmpty() || !isShulkerItem(shulker) || shulker.getCount() != 1) {
             return;
         }
 
@@ -703,7 +705,7 @@ public class Takeitout implements ModInitializer {
             return;
         }
 
-        if (!remainingInShulker.isEmpty()) {
+        if (!remainingInShulker.isEmpty() && canReplaceInventoryItem(currentMainHand)) {
             itemStacks.set(slotInShulker, remainingInShulker);
             ItemStack leftover = insertIntoShulker(itemStacks, currentMainHand);
             if (leftover.isEmpty()) {
@@ -1721,6 +1723,10 @@ public class Takeitout implements ModInitializer {
         player.getInventory().setChanged();
         player.inventoryMenu.broadcastChanges();
         player.containerMenu.broadcastChanges();
+        // broadcastChanges() only sends slots whose server value changed. If the client mispredicted
+        // a slot (e.g. it showed a block as consumed but the server rejected the placement), the server
+        // value is unchanged and the client keeps an "invisible" item. Force a full resync.
+        player.inventoryMenu.sendAllDataToRemote();
     }
 
     private static void syncWorldContainer(ServerPlayer player, Container inventory) {
