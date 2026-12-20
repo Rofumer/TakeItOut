@@ -135,6 +135,14 @@ public final class EasyPlaceWaitState {
     }
 
     public static void reset(String reason) {
+        // The requested item arrived: clear the in-flight marker right away. Otherwise, when the item is
+        // placed in the same tick it arrives, END_CLIENT_TICK never sees it in the inventory, awaitingStack
+        // stays set for up to 70 ticks and every new request for the same item is skipped as a duplicate.
+        if ("item_ready_on_intercept".equals(reason)
+                || "item_arrived_in_hand".equals(reason)
+                || "item_arrived_while_idle".equals(reason)) {
+            TakeitoutClient.awaitingStack = ItemStack.EMPTY;
+        }
         if (waitingForItem || waitingState != null) {
             long elapsedMs = requestTsMs > 0L ? Math.max(0L, System.currentTimeMillis() - requestTsMs) : 0L;
             LOGGER.debug(
@@ -175,7 +183,7 @@ public final class EasyPlaceWaitState {
             return;
         }
 
-        if (!TakeitoutClient.AUTOTAKEOUT) {
+        if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             reset("autotakeout_disabled");
             return;
         }

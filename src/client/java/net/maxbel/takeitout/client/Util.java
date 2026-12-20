@@ -13,8 +13,13 @@ public class Util {
 
     public static int getShulkerWithStack(Inventory playerInventory, ItemStack stackReference) {
         Player player = playerInventory.player;
+        int selectedSlot = playerInventory.getSelectedSlot();
 
         for (int i = 0; i < getSize(playerInventory); ++i) {
+            if (i == selectedSlot) {
+                continue;
+            }
+
             ItemStack item = playerInventory.getItem(i);
 
             if (!isShulkerItem(item)) {

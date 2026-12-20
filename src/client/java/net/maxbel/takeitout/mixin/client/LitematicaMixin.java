@@ -12,6 +12,7 @@ import fi.dy.masa.malilib.util.InventoryUtils;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.maxbel.takeitout.Takeitout;
 import net.maxbel.takeitout.client.EasyPlaceWaitState;
+import net.maxbel.takeitout.client.TakeItOutConfigs;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.maxbel.takeitout.client.WorldContainerSources;
 import net.minecraft.client.Minecraft;
@@ -22,9 +23,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.FenceBlock;
 import net.minecraft.world.level.block.MushroomBlock;
 import net.minecraft.world.level.block.RedstoneWireBlock;
+import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.WallBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.BlockHitResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -100,7 +103,7 @@ public class LitematicaMixin {
             return;
         }
 
-        if (!TakeitoutClient.AUTOTAKEOUT) {
+        if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             EasyPlaceWaitState.reset("autotakeout_disabled");
             return;
         }
@@ -140,7 +143,7 @@ public class LitematicaMixin {
 
         BlockState state = schematic.getBlockState(pos);
         BlockState worldState = mc.level.getBlockState(pos);
-        if (state.isAir() || state.equals(worldState) || !worldState.canBeReplaced()) {
+        if (state.isAir() || state.equals(worldState) || !(worldState.canBeReplaced() || isDoubleSlabCompletion(worldState, state))) {
             return;
         }
 
@@ -243,7 +246,7 @@ public class LitematicaMixin {
             remap = false
     )
     private static Minecraft checkItemAndTick(Minecraft client) {
-        if (!TakeitoutClient.AUTOTAKEOUT) {
+        if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             EasyPlaceWaitState.reset("autotakeout_disabled");
             return client;
         }
@@ -320,11 +323,11 @@ public class LitematicaMixin {
 
                 if (retryCount == 0 && currentWaitTicks >= jitter(expectedWaitTicks / 2, 10)) {
                     logVerbose("[RMB_FLOW] retry pick block #1 at tick {}", currentWaitTicks);
-                    WorldUtils.doSchematicWorldPickBlock(true, client);
+                    retryPickIfSameTarget(client);
                     EasyPlaceWaitState.setRetryCount(1);
                 } else if (retryCount == 1 && currentWaitTicks >= jitter(expectedWaitTicks, 10)) {
                     logVerbose("[RMB_FLOW] retry pick block #2 at tick {}", currentWaitTicks);
-                    WorldUtils.doSchematicWorldPickBlock(true, client);
+                    retryPickIfSameTarget(client);
                     EasyPlaceWaitState.setRetryCount(2);
                 }
 
@@ -342,6 +345,52 @@ public class LitematicaMixin {
         }
 
         return client;
+    }
+
+    /**
+     * The schematic wants a double slab and the world already has a single slab of the same block:
+     * the second slab still has to be fetched (a single slab is not canBeReplaced()).
+     */
+    @Unique
+    private static boolean isDoubleSlabCompletion(BlockState worldState, BlockState schematicState) {
+        return schematicState.getBlock() instanceof SlabBlock
+                && worldState.is(schematicState.getBlock())
+                && schematicState.hasProperty(SlabBlock.TYPE)
+                && worldState.hasProperty(SlabBlock.TYPE)
+                && schematicState.getValue(SlabBlock.TYPE) == SlabType.DOUBLE
+                && worldState.getValue(SlabBlock.TYPE) != SlabType.DOUBLE;
+    }
+
+    /**
+     * Retry pick only while the crosshair still needs the item we are waiting for. A plain
+     * doSchematicWorldPickBlock() picks whatever is under the crosshair now; if the player already
+     * looked at another block, it fetched a different item, which then got placed in the wrong spot.
+     */
+    @Unique
+    private static void retryPickIfSameTarget(Minecraft client) {
+        BlockState waiting = EasyPlaceWaitState.getWaitingState();
+        WorldSchematic schematic = SchematicWorldHandler.getSchematicWorld();
+        if (waiting == null || schematic == null || client.level == null || client.player == null) {
+            return;
+        }
+        double range = getValidBlockRange(client);
+        RayTraceUtils.RayTraceWrapper trace;
+        if (Configs.Generic.EASY_PLACE_FIRST.getBooleanValue()) {
+            boolean targetFluids = Configs.InfoOverlays.INFO_OVERLAYS_TARGET_FLUIDS.getBooleanValue();
+            trace = RayTraceUtils.getGenericTrace(client.level, client.player, range, true, targetFluids, false);
+        } else {
+            trace = RayTraceUtils.getFurthestSchematicWorldTraceBeforeVanilla(client.level, client.player, range);
+        }
+        if (trace == null || trace.getHitType() != RayTraceUtils.RayTraceWrapper.HitType.SCHEMATIC_BLOCK
+                || trace.getBlockHitResult() == null) {
+            return;
+        }
+        ItemStack need = MaterialCache.getInstance().getRequiredBuildItemForState(waiting);
+        ItemStack now = MaterialCache.getInstance().getRequiredBuildItemForState(
+                schematic.getBlockState(trace.getBlockHitResult().getBlockPos()));
+        if (!need.isEmpty() && !now.isEmpty() && now.is(need.getItem())) {
+            WorldUtils.doSchematicWorldPickBlock(true, client);
+        }
     }
 
     @Unique
@@ -367,7 +416,7 @@ public class LitematicaMixin {
             return;
         }
 
-        if (!TakeitoutClient.AUTOTAKEOUT) {
+        if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             return;
         }
 
