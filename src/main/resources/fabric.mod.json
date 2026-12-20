@@ -46,5 +46,8 @@
     "fabric-api": "*",
     "minecraft": "26.3.x",
     "java": ">=25"
+  },
+  "suggests": {
+    "ledger": "*"
   }
 }
