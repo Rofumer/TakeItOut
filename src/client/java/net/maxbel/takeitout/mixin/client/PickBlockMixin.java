@@ -3,6 +3,7 @@ package net.maxbel.takeitout.mixin.client;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.maxbel.takeitout.Takeitout;
 import net.maxbel.takeitout.client.ItemStackInventory;
+import net.maxbel.takeitout.client.TakeItOutFilters;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.maxbel.takeitout.client.Util;
 import net.maxbel.takeitout.client.WorldContainerSources;
@@ -52,7 +53,7 @@ public abstract class PickBlockMixin {
                     ItemStackInventory.getInventoryFromShulker(inventory.getItem(shulker)),
                     stack
             );
-            if (inner != -1) {
+            if (inner != -1 && TakeItOutFilters.ensureUnprotectedSelectedSlot(Minecraft.getInstance())) {
                 ClientPlayNetworking.send(new Takeitout.GetShulkerStackPayload(inner, shulker, TakeitoutClient.TAKE_SINGLE_ITEM_MODE));
             }
         } else {

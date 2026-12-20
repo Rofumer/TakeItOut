@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.maxbel.takeitout.Takeitout;
 import net.maxbel.takeitout.client.EasyPlaceWaitState;
 import net.maxbel.takeitout.client.TakeItOutConfigs;
+import net.maxbel.takeitout.client.TakeItOutFilters;
 import net.maxbel.takeitout.client.TakeitoutClient;
 import net.maxbel.takeitout.client.WorldContainerSources;
 import net.minecraft.client.Minecraft;
@@ -486,7 +487,11 @@ public class LitematicaMixin {
                         boolean canSend = ClientPlayNetworking.canSend(Takeitout.GetShulkerStackPayload.ID);
                         logVerbose("[RMB_FLOW] shulker extract network available={}", canSend);
 
-                        if (canSend) {
+                        if (!canSend) {
+                            LOGGER.debug("[RMB_FLOW] cannot request shulker extract: payload channel unavailable");
+                        } else if (!TakeItOutFilters.ensureUnprotectedSelectedSlot(mc)) {
+                            LOGGER.debug("[RMB_FLOW] cannot request shulker extract: no usable hotbar slot (all protected)");
+                        } else {
                             logVerbose(
                                     "[RMB_FLOW] requesting shulker extract: fromShulkerSlot={}, fromShulkerInnerSlot={}, expectedTargetHotbarSlot={}",
                                     shulkerSlot,
@@ -495,8 +500,6 @@ public class LitematicaMixin {
                             );
                             TakeitoutClient.awaitingStack = required.copyWithCount(1);
                             ClientPlayNetworking.send(new Takeitout.GetShulkerStackPayload(inner, shulkerSlot, TakeitoutClient.SHULKER_SINGLE_ITEM_MODE));
-                        } else {
-                            LOGGER.debug("[RMB_FLOW] cannot request shulker extract: payload channel unavailable");
                         }
                     }
                 } else {

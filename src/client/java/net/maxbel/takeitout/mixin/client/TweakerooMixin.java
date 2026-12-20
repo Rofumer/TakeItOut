@@ -59,7 +59,7 @@ public class TweakerooMixin {
                 }
             }
 
-            WorldContainerSources.requestStack(Minecraft.getInstance(), stackReference, TakeitoutClient.TAKE_SINGLE_ITEM_MODE);
+            WorldContainerSources.requestStack(Minecraft.getInstance(), stackReference, TakeitoutClient.TAKE_SINGLE_ITEM_MODE, false, false);
         }
     }
 }
