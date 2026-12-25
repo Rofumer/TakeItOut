@@ -52,6 +52,7 @@ public final class WorldContainerDumps {
         BlockPos immutable = pos.immutable();
         if (!DUMPS.containsKey(immutable) && !enabled) return false;
         DUMPS.put(immutable, enabled);
+        WorldContainerSources.clearRoutingStopped();
         client.player.sendOverlayMessage(
                 net.minecraft.network.chat.Component.literal("TakeItOut dump " + (enabled ? "marked" : "unmarked") + " (" + dumpCountSnapshot() + ")")
         );
@@ -65,6 +66,7 @@ public final class WorldContainerDumps {
         updateContext(client);
         boolean deleted = DUMPS.remove(pos.immutable()) != null;
         if (deleted) {
+            WorldContainerSources.clearRoutingStopped();
             client.player.sendOverlayMessage(net.minecraft.network.chat.Component.literal("TakeItOut dump deleted (" + dumpCountSnapshot() + ")"));
             LOGGER.info("Dump container deleted: pos={}, total={}", pos, dumpCountSnapshot());
             saveCurrentContext();
@@ -77,6 +79,7 @@ public final class WorldContainerDumps {
         updateContext(client);
         if (DUMPS.isEmpty()) return false;
         DUMPS.clear();
+        WorldContainerSources.clearRoutingStopped();
         client.player.sendOverlayMessage(net.minecraft.network.chat.Component.literal("TakeItOut: all dump containers deleted"));
         LOGGER.info("All dump containers deleted: world={}, group={}", currentWorldKey, currentGroupName);
         saveCurrentContext();
@@ -142,6 +145,7 @@ public final class WorldContainerDumps {
         if (Objects.equals(name, currentGroupName)) return;
         saveCurrentContext();
         DUMPS.clear();
+        WorldContainerSources.clearRoutingStopped();
         currentGroupName = name;
         loadCurrentContext();
     }

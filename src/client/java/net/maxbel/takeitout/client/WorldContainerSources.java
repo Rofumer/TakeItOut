@@ -49,6 +49,8 @@ public final class WorldContainerSources {
     private static String currentGroupName = DEFAULT_GROUP;
     private static boolean isDirty = false;
     private static WorldContainerReturnTracker.Victim pendingReturn = null;
+    private static boolean routingStopped = false;
+    private static boolean suppressNextNotFoundOverlay = false;
 
     private WorldContainerSources() {
     }
@@ -61,6 +63,7 @@ public final class WorldContainerSources {
         boolean linked = !SOURCES.getOrDefault(immutable, false);
         SOURCES.put(immutable, linked);
         isDirty = true;
+        clearRoutingStopped();
         int linkedCount = linkedSourceCountSnapshot();
         int scanLimit = TakeitoutClient.SERVER_SCAN_LIMIT;
         String suffix = linked && scanLimit > 0 && linkedCount > scanLimit
@@ -78,6 +81,7 @@ public final class WorldContainerSources {
         if (!SOURCES.containsKey(immutable) && !linked) return false;
         SOURCES.put(immutable, linked);
         isDirty = true;
+        clearRoutingStopped();
         int linkedCount = linkedSourceCountSnapshot();
         int scanLimit = TakeitoutClient.SERVER_SCAN_LIMIT;
         String suffix = linked && scanLimit > 0 && linkedCount > scanLimit
@@ -509,6 +513,17 @@ public final class WorldContainerSources {
             LOGGER.warn("World container request skipped: required={}, reason=no_sources", required);
             return false;
         }
+        if (fromUi) {
+            clearRoutingStopped();
+        } else if (routingStopped) {
+            if (!WorldContainerReturnTracker.isInventoryFull(client.player)
+                    || WorldContainerReturnTracker.hasRoomForMore(client.player, required)) {
+                clearRoutingStopped();
+            } else {
+                LOGGER.debug("World container request skipped: required={}, reason=routing_stopped", required);
+                return false;
+            }
+        }
         if (isCoolingDownAfterFailure(required)) return false;
         if (protectHotbar && !TakeItOutFilters.ensureUnprotectedSelectedSlot(client)) return false;
         LOGGER.debug("World container request: required={}, sources={}, singleItemMode={}", required, sources.size(), singleItemMode);
@@ -551,10 +566,31 @@ public final class WorldContainerSources {
      * {@code null} whenever the feature is off, the inventory still has room, or nothing safe is tracked.
      */
     private static WorldContainerReturnTracker.Victim pickReturnVictim(Minecraft client, ItemStack required) {
+        if (!WorldContainerDumps.getDumpReferencesSnapshot().isEmpty()) return null;
         if (!TakeItOutConfigs.RETURN_TO_CONTAINER_WHEN_FULL.getBooleanValue()) return null;
         if (!WorldContainerReturnTracker.isInventoryFull(client.player)) return null;
         if (WorldContainerReturnTracker.hasRoomForMore(client.player, required)) return null;
         return WorldContainerReturnTracker.pickVictim(client.player, required);
+    }
+
+    public static void markRoutingStopped(String reason) {
+        routingStopped = true;
+        suppressNextNotFoundOverlay = true;
+        LOGGER.info("World container routing stopped: reason={}", reason);
+    }
+
+    public static void clearRoutingStopped() {
+        routingStopped = false;
+    }
+
+    public static boolean isRoutingStopped() {
+        return routingStopped;
+    }
+
+    public static boolean consumeSuppressNextNotFoundOverlay() {
+        boolean suppress = suppressNextNotFoundOverlay;
+        suppressNextNotFoundOverlay = false;
+        return suppress;
     }
 
     /** Victim sent with the in-flight request, resolved when the server answers. */
@@ -594,6 +630,8 @@ public final class WorldContainerSources {
         SOURCES.clear();
         WorldContainerReturnTracker.clear();
         pendingReturn = null;
+        routingStopped = false;
+        suppressNextNotFoundOverlay = false;
         currentContextKey = nextContextKey;
         lastFailedStack = ItemStack.EMPTY;
         lastFailureTsMs = 0L;
@@ -615,6 +653,8 @@ public final class WorldContainerSources {
         SOURCES.clear();
         WorldContainerReturnTracker.clear();
         pendingReturn = null;
+        routingStopped = false;
+        suppressNextNotFoundOverlay = false;
         currentContextKey = null;
         currentWorldKey = null;
         currentGroupName = DEFAULT_GROUP;

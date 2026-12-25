@@ -57,6 +57,7 @@ public class TakeitoutClient implements ClientModInitializer {
 
     private static int awaitingStackTicks;
     private static ClientLevel lastSourceWorld;
+    private static boolean hadOpenScreen;
 
     @Override
     public void onInitializeClient() {
@@ -114,6 +115,18 @@ public class TakeitoutClient implements ClientModInitializer {
                 })
         );
 
+        ClientPlayNetworking.registerGlobalReceiver(Takeitout.WorldContainerRoutingStoppedPayload.ID, (payload, context) ->
+                context.client().execute(() -> {
+                    awaitingStack = ItemStack.EMPTY;
+                    awaitingStackTicks = 0;
+                    EasyPlaceWaitState.reset("routing_stopped_" + payload.reason());
+                    WorldContainerSources.markRoutingStopped(payload.reason());
+                    if (context.client().player != null) {
+                        context.client().player.sendOverlayMessage(Component.literal(payload.message()));
+                    }
+                })
+        );
+
         ClientPlayNetworking.registerGlobalReceiver(Takeitout.ServerFeaturesPayload.ID, (payload, context) ->
                 context.client().execute(() -> SERVER_SUPPORTS_CONTAINER_RETURN = payload.containerReturn())
         );
@@ -168,6 +181,17 @@ public class TakeitoutClient implements ClientModInitializer {
 
             EasyPlaceWaitState.tickClient(client, litematicaLoaded);
 
+            boolean screenOpen = client.gui.screen() != null;
+            if (hadOpenScreen && !screenOpen) {
+                WorldContainerSources.clearRoutingStopped();
+            }
+            hadOpenScreen = screenOpen;
+            if (WorldContainerSources.isRoutingStopped()
+                    && client.player != null
+                    && !WorldContainerReturnTracker.isInventoryFull(client.player)) {
+                WorldContainerSources.clearRoutingStopped();
+            }
+
             if (client.player != null && !awaitingStack.isEmpty()) {
                 if (getSlotWithItem(client.player, awaitingStack.getItem()) != -1) {
                     awaitingStack = ItemStack.EMPTY;
@@ -192,11 +216,16 @@ public class TakeitoutClient implements ClientModInitializer {
 
     private static void handleStackResponse(Minecraft client, ItemStack stack, boolean success) {
         WorldContainerSources.recordResponse(stack, success);
-        if (!success && !awaitingStack.isEmpty() && awaitingStack.is(stack.getItem())) {
+        if (success) {
+            WorldContainerSources.clearRoutingStopped();
+            return;
+        }
+        boolean suppressOverlay = WorldContainerSources.consumeSuppressNextNotFoundOverlay();
+        if (!awaitingStack.isEmpty() && awaitingStack.is(stack.getItem())) {
             awaitingStack = ItemStack.EMPTY;
             awaitingStackTicks = 0;
             EasyPlaceWaitState.reset("stack_response_failed");
-            if (client.player != null) {
+            if (!suppressOverlay && client.player != null) {
                 client.player.sendOverlayMessage(
                         Component.translatable("message.takeitout.item_not_found", stack.getDisplayName())
                 );
@@ -208,6 +237,7 @@ public class TakeitoutClient implements ClientModInitializer {
         AUTOTAKEOUT = !AUTOTAKEOUT;
         awaitingStack = ItemStack.EMPTY;
         awaitingStackTicks = 0;
+        WorldContainerSources.clearRoutingStopped();
         if (!TakeItOutConfigs.isEasyPlaceTakeOutEnabled()) {
             EasyPlaceWaitState.reset("autotakeout_toggled_off");
         }

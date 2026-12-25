@@ -49,6 +49,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -484,6 +485,33 @@ public class Takeitout implements ModInitializer {
         }
     }
 
+    /**
+     * Sent to the client when a full-inventory extraction stops because no allowed destination container
+     * (dump containers in DUMP mode, or source + fallback linked containers in RETURN_TO_SOURCE mode)
+     * had space. Lets the client show the exact stop notification and pause automatic retries.
+     */
+    public record WorldContainerRoutingStoppedPayload(ItemStack stack, String reason, String message)
+            implements CustomPacketPayload {
+        public static final CustomPacketPayload.Type<WorldContainerRoutingStoppedPayload> ID =
+                new CustomPacketPayload.Type<>(Identifier.fromNamespaceAndPath("takeitout", "world_container_routing_stopped"));
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, WorldContainerRoutingStoppedPayload> CODEC =
+                StreamCodec.composite(
+                        ItemStack.STREAM_CODEC,
+                        WorldContainerRoutingStoppedPayload::stack,
+                        ByteBufCodecs.STRING_UTF8,
+                        WorldContainerRoutingStoppedPayload::reason,
+                        ByteBufCodecs.STRING_UTF8,
+                        WorldContainerRoutingStoppedPayload::message,
+                        WorldContainerRoutingStoppedPayload::new
+                );
+
+        @Override
+        public Type<? extends CustomPacketPayload> type() {
+            return ID;
+        }
+    }
+
     @Override
     public void onInitialize() {
         loadServerConfig();
@@ -497,6 +525,7 @@ public class Takeitout implements ModInitializer {
         PayloadTypeRegistry.serverboundPlay().register(UnpublishGroupPayload.ID, UnpublishGroupPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(WorldContainerStackResponsePayload.ID, WorldContainerStackResponsePayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(WorldContainerStackResponseV2Payload.ID, WorldContainerStackResponseV2Payload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(WorldContainerRoutingStoppedPayload.ID, WorldContainerRoutingStoppedPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(ServerFeaturesPayload.ID, ServerFeaturesPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(WorldContainerItemsPayload.ID, WorldContainerItemsPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(ServerConfigSyncPayload.ID, ServerConfigSyncPayload.CODEC);
@@ -937,6 +966,83 @@ public class Takeitout implements ModInitializer {
         );
     }
 
+    private static final DisplacedItemRouter.StackOps<ItemStack> ITEM_STACK_OPS = new DisplacedItemRouter.StackOps<>() {
+        @Override
+        public boolean isEmpty(ItemStack stack) {
+            return stack == null || stack.isEmpty();
+        }
+
+        @Override
+        public ItemStack empty() {
+            return ItemStack.EMPTY;
+        }
+
+        @Override
+        public ItemStack copy(ItemStack stack) {
+            return stack == null ? ItemStack.EMPTY : stack.copy();
+        }
+
+        @Override
+        public int getCount(ItemStack stack) {
+            return stack == null || stack.isEmpty() ? 0 : stack.getCount();
+        }
+
+        @Override
+        public int getMaxStackSize(ItemStack stack) {
+            return stack == null || stack.isEmpty() ? 0 : stack.getMaxStackSize();
+        }
+
+        @Override
+        public boolean canStackTogether(ItemStack existing, ItemStack incoming) {
+            return !isEmpty(existing) && !isEmpty(incoming) && ItemStack.isSameItemSameComponents(existing, incoming);
+        }
+
+        @Override
+        public ItemStack withCount(ItemStack stack, int count) {
+            if (stack == null || stack.isEmpty() || count <= 0) {
+                return ItemStack.EMPTY;
+            }
+            return stack.copyWithCount(count);
+        }
+    };
+
+    private static DisplacedItemRouter.SlotContainer<ItemStack> wrapContainer(Container container) {
+        if (container == null) {
+            return null;
+        }
+        return new DisplacedItemRouter.SlotContainer<>() {
+            @Override
+            public int getSlotCount() {
+                return container.getContainerSize();
+            }
+
+            @Override
+            public ItemStack getSlot(int slot) {
+                return container.getItem(slot);
+            }
+
+            @Override
+            public void setSlot(int slot, ItemStack stack) {
+                container.setItem(slot, stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack);
+            }
+
+            @Override
+            public int getMaxStackSize() {
+                return container.getMaxStackSize();
+            }
+
+            @Override
+            public boolean canPlaceItem(int slot, ItemStack stack) {
+                return container.canPlaceItem(slot, stack);
+            }
+
+            @Override
+            public void markChanged() {
+                container.setChanged();
+            }
+        };
+    }
+
     private static void handleWorldContainerStackRequest(
             ServerPlayer player,
             List<WorldContainerSource> sources,
@@ -953,7 +1059,8 @@ public class Takeitout implements ModInitializer {
             return;
         }
 
-        List<WorldContainerSource> dumpList = dumps != null ? dumps : List.of();
+        List<WorldContainerSource> orderedSources = DisplacedItemRouter.normalizeOrderedSources(sources);
+        List<WorldContainerSource> orderedDumps = DisplacedItemRouter.normalizeOrderedSources(dumps);
 
         if (fromUi && !allowAllItemsTake) {
             player.sendSystemMessage(Component.literal("TakeItOut: taking items via All Items tab is disabled on this server"));
@@ -961,16 +1068,20 @@ public class Takeitout implements ModInitializer {
             return;
         }
 
-        // Return first, take second: both happen inside this single server-side operation, so vanilla
-        // inventory syncing can never race between freeing the slot and filling it again.
-        int returnedCount = returnItemsToContainer(player, returnTarget, returnStack, returnCount, requested);
+        // Scenario 1: When at least one active dump container is configured, displaced items must go ONLY
+        // to dump containers, never to regular linked containers or the source container.
+        // Scenario 2: Only when no dump container is configured may returnItemsToContainer return a tracked
+        // item back to its original source container before extracting.
+        int returnedCount = orderedDumps.isEmpty()
+                ? returnItemsToContainer(player, returnTarget, returnStack, returnCount, requested)
+                : 0;
 
         int checked = 0;
         int invalidSourceCount = 0;
         int emptySourceCount = 0;
         int failedExtractCount = 0;
         int scanLimit = linkedContainerScanLimit;
-        for (WorldContainerSource source : sources) {
+        for (WorldContainerSource source : orderedSources) {
             if (checked >= scanLimit) {
                 break;
             }
@@ -984,27 +1095,47 @@ public class Takeitout implements ModInitializer {
             }
 
             int slot = getSlotWithStack(inventory, requested);
-            if (slot != -1 && extractFromWorldContainer(player, source, inventory, pos, slot, singleItemMode, dumpList)) {
-                sendStackResponse(player, requested, true, source, returnedCount, extendedResponse);
-                if (returnedCount > 0) {
-                    syncPlayerInventory(player);
+            if (slot != -1) {
+                DisplacedItemRouter.ExtractionOperationContext<ItemStack> ctx =
+                        DisplacedItemRouter.ExtractionOperationContext.create(
+                                requested,
+                                source,
+                                slot,
+                                orderedDumps,
+                                orderedSources
+                        );
+                DisplacedItemRouter.ExtractionOutcome outcome =
+                        extractFromWorldContainer(player, ctx, inventory, pos, singleItemMode);
+                if (outcome == DisplacedItemRouter.ExtractionOutcome.SUCCESS) {
+                    sendStackResponse(player, requested, true, ctx.sourceContainer(), returnedCount, extendedResponse);
+                    if (returnedCount > 0) {
+                        syncPlayerInventory(player);
+                    }
+                    LOGGER.debug(
+                            "GetWorldContainerStack success: player={}, requested={}, pos={}, slot={}, singleItemMode={}, returned={}, mode={}, displacedTo={}",
+                            player.getName().getString(),
+                            requested,
+                            pos,
+                            slot,
+                            singleItemMode,
+                            returnedCount,
+                            ctx.routingMode(),
+                            ctx.destinationContainer()
+                    );
+                    return;
                 }
-                LOGGER.debug(
-                        "GetWorldContainerStack success: player={}, requested={}, pos={}, slot={}, singleItemMode={}, returned={}",
-                        player.getName().getString(),
-                        requested,
-                        pos,
-                        slot,
-                        singleItemMode,
-                        returnedCount
-                );
-                return;
-            }
-
-            if (slot == -1) {
-                emptySourceCount++;
-            } else {
+                if (outcome == DisplacedItemRouter.ExtractionOutcome.STOPPED_DUMP_FULL
+                        || outcome == DisplacedItemRouter.ExtractionOutcome.STOPPED_NO_SPACE) {
+                    notifyRoutingStopped(player, requested, ctx.insertionStatus(), ctx.stopMessage());
+                    sendStackResponse(player, requested, false, null, returnedCount, extendedResponse);
+                    if (returnedCount > 0) {
+                        syncPlayerInventory(player);
+                    }
+                    return;
+                }
                 failedExtractCount++;
+            } else {
+                emptySourceCount++;
             }
         }
 
@@ -1017,7 +1148,7 @@ public class Takeitout implements ModInitializer {
             WorldContainerSource bestShulkerSource = null;
 
             int scanned = 0;
-            for (WorldContainerSource source : sources) {
+            for (WorldContainerSource source : orderedSources) {
                 if (scanned >= scanLimit) break;
                 scanned++;
 
@@ -1047,20 +1178,41 @@ public class Takeitout implements ModInitializer {
                 }
             }
 
-            if (bestShulkerSlot != -1 && extractFromWorldContainer(player, bestShulkerSource, bestShulkerInventory, bestShulkerPos, bestShulkerSlot, true, dumpList)) {
-                sendStackResponse(player, requested, true, bestShulkerSource, returnedCount, extendedResponse);
-                if (returnedCount > 0) {
-                    syncPlayerInventory(player);
+            if (bestShulkerSlot != -1) {
+                DisplacedItemRouter.ExtractionOperationContext<ItemStack> ctx =
+                        DisplacedItemRouter.ExtractionOperationContext.create(
+                                requested,
+                                bestShulkerSource,
+                                bestShulkerSlot,
+                                orderedDumps,
+                                orderedSources
+                        );
+                DisplacedItemRouter.ExtractionOutcome outcome =
+                        extractFromWorldContainer(player, ctx, bestShulkerInventory, bestShulkerPos, true);
+                if (outcome == DisplacedItemRouter.ExtractionOutcome.SUCCESS) {
+                    sendStackResponse(player, requested, true, ctx.sourceContainer(), returnedCount, extendedResponse);
+                    if (returnedCount > 0) {
+                        syncPlayerInventory(player);
+                    }
+                    LOGGER.debug(
+                            "GetWorldContainerStack shulker fallback success: player={}, requested={}, pos={}, slot={}, itemCount={}",
+                            player.getName().getString(),
+                            requested,
+                            bestShulkerPos,
+                            bestShulkerSlot,
+                            bestShulkerCount
+                    );
+                    return;
                 }
-                LOGGER.debug(
-                        "GetWorldContainerStack shulker fallback success: player={}, requested={}, pos={}, slot={}, itemCount={}",
-                        player.getName().getString(),
-                        requested,
-                        bestShulkerPos,
-                        bestShulkerSlot,
-                        bestShulkerCount
-                );
-                return;
+                if (outcome == DisplacedItemRouter.ExtractionOutcome.STOPPED_DUMP_FULL
+                        || outcome == DisplacedItemRouter.ExtractionOutcome.STOPPED_NO_SPACE) {
+                    notifyRoutingStopped(player, requested, ctx.insertionStatus(), ctx.stopMessage());
+                    sendStackResponse(player, requested, false, null, returnedCount, extendedResponse);
+                    if (returnedCount > 0) {
+                        syncPlayerInventory(player);
+                    }
+                    return;
+                }
             }
         }
 
@@ -1072,11 +1224,35 @@ public class Takeitout implements ModInitializer {
                 "GetWorldContainerStack miss: player={}, requested={}, sources={}, invalidSources={}, noMatchingStack={}, failedExtract={}",
                 player.getName().getString(),
                 requested,
-                Math.min(sources.size(), scanLimit),
+                Math.min(orderedSources.size(), scanLimit),
                 invalidSourceCount,
                 emptySourceCount,
                 failedExtractCount
         );
+    }
+
+    private static void notifyRoutingStopped(
+            ServerPlayer player,
+            ItemStack requested,
+            DisplacedItemRouter.InsertionStatus status,
+            String message
+    ) {
+        String effectiveMessage = (message == null || message.isBlank())
+                ? (status == DisplacedItemRouter.InsertionStatus.DUMP_CONTAINERS_FULL
+                ? DisplacedItemRouter.DUMP_FULL_MESSAGE
+                : DisplacedItemRouter.NO_SPACE_MESSAGE)
+                : message;
+        String reason = status != null ? status.name() : DisplacedItemRouter.InsertionStatus.NO_DESTINATION_SPACE.name();
+
+        if (ServerPlayNetworking.canSend(player, WorldContainerRoutingStoppedPayload.ID)) {
+            ServerPlayNetworking.send(player, new WorldContainerRoutingStoppedPayload(
+                    requested.copyWithCount(1),
+                    reason,
+                    effectiveMessage
+            ));
+        } else {
+            player.sendOverlayMessage(Component.literal(effectiveMessage));
+        }
     }
 
     private static void sendStackResponse(
@@ -1205,7 +1381,7 @@ public class Takeitout implements ModInitializer {
             return;
         }
         List<ItemStack> items = DISPLACED_ITEMS
-                .computeIfAbsent(player.getUUID(), uuid -> new HashMap<>())
+                .computeIfAbsent(player.getUUID(), uuid -> new LinkedHashMap<>())
                 .computeIfAbsent(displacedKey(source), key -> new ArrayList<>());
         for (ItemStack existing : items) {
             if (ItemStack.isSameItemSameComponents(existing, stack)) {
@@ -1388,22 +1564,22 @@ public class Takeitout implements ModInitializer {
         items.add(new WorldContainerItemCount(keyStack, stack.getCount()));
     }
 
-    private static boolean extractFromWorldContainer(
+    private static DisplacedItemRouter.ExtractionOutcome extractFromWorldContainer(
             ServerPlayer player,
-            WorldContainerSource source,
+            DisplacedItemRouter.ExtractionOperationContext<ItemStack> ctx,
             Container inventory,
             BlockPos pos,
-            int slot,
-            boolean singleItemMode,
-            List<WorldContainerSource> dumps
+            boolean singleItemMode
     ) {
+        WorldContainerSource source = ctx.sourceContainer();
+        int slot = ctx.sourceSlot();
         if (slot < 0 || slot >= inventory.getContainerSize()) {
-            return false;
+            return DisplacedItemRouter.ExtractionOutcome.SOURCE_INVALID;
         }
 
         ItemStack stackInContainer = inventory.getItem(slot);
         if (stackInContainer == null || stackInContainer.isEmpty()) {
-            return false;
+            return DisplacedItemRouter.ExtractionOutcome.SOURCE_INVALID;
         }
 
         ItemStack extracted = stackInContainer.copy();
@@ -1421,7 +1597,7 @@ public class Takeitout implements ModInitializer {
             player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
             syncPlayerInventory(player);
             logLedgerRemove(player, source, extracted);
-            return true;
+            return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
         }
 
         if (ItemStack.isSameItemSameComponents(currentMainHand, extracted)
@@ -1435,7 +1611,7 @@ public class Takeitout implements ModInitializer {
             player.setItemInHand(InteractionHand.MAIN_HAND, currentMainHand);
             syncPlayerInventory(player);
             logLedgerRemove(player, source, extracted.copyWithCount(canAdd));
-            return true;
+            return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
         }
 
         for (int i = 0; i < Math.min(36, player.getInventory().getContainerSize()); i++) {
@@ -1451,7 +1627,7 @@ public class Takeitout implements ModInitializer {
                 player.getInventory().setItem(i, invStack);
                 syncPlayerInventory(player);
                 logLedgerRemove(player, source, extracted.copyWithCount(canAdd));
-                return true;
+                return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
             }
         }
 
@@ -1463,95 +1639,98 @@ public class Takeitout implements ModInitializer {
             player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
             syncPlayerInventory(player);
             logLedgerRemove(player, source, extracted);
-            return true;
+            return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
         }
 
+        // Full inventory swap: tentatively reflect the extraction in the source container so that
+        // if the extracted slot is now empty, the source container's available space is accurate.
         inventory.setItem(slot, remainingInContainer.isEmpty() ? ItemStack.EMPTY : remainingInContainer);
-        if (canReplaceInventoryItem(currentMainHand)) {
-            Container insertTarget = null;
-            WorldContainerSource insertTargetSource = null;
-            for (WorldContainerSource dumpSource : dumps) {
-                Container dumpInv = getWorldContainerInventory(player, dumpSource);
-                if (dumpInv != null && canInsertIntoContainer(dumpInv, currentMainHand)) {
-                    insertTarget = dumpInv;
-                    insertTargetSource = dumpSource;
-                    break;
-                }
+
+        Map<String, Container> resolvedContainers = new LinkedHashMap<>();
+        String sourceKey = DisplacedItemRouter.sourceKey(source);
+        resolvedContainers.put(sourceKey, inventory);
+
+        DisplacedItemRouter.ContainerResolver<ItemStack> resolver = ref -> {
+            String key = DisplacedItemRouter.sourceKey(ref);
+            Container existing = resolvedContainers.get(key);
+            if (existing != null) {
+                return wrapContainer(existing);
             }
-            if (insertTarget == null && canInsertIntoContainer(inventory, currentMainHand)) {
-                insertTarget = inventory;
-                insertTargetSource = source;
+            Container resolved = getWorldContainerInventory(player, ref);
+            if (resolved != null) {
+                resolvedContainers.put(key, resolved);
             }
-            if (insertTarget != null) {
-                ItemStack leftover = insertIntoContainer(insertTarget, currentMainHand);
-                if (!leftover.isEmpty()) {
-                    inventory.setItem(slot, stackInContainer);
-                    return false;
-                }
-                syncWorldContainer(player, inventory);
-                if (insertTarget != inventory) {
-                    syncWorldContainer(player, insertTarget);
-                } else {
-                    recordDisplaced(player, source, currentMainHand);
-                }
-                player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
-                syncPlayerInventory(player);
-                logLedgerRemove(player, source, extracted);
-                logLedgerInsert(player, insertTargetSource, currentMainHand);
-                return true;
+            return wrapContainer(resolved);
+        };
+
+        if (canReplaceInventoryItem(currentMainHand)
+                && DisplacedItemRouter.tryInsertDisplaced(ctx, currentMainHand, resolver, ITEM_STACK_OPS)) {
+            WorldContainerSource destSource = ctx.destinationContainer();
+            Container destContainer = resolvedContainers.get(DisplacedItemRouter.sourceKey(destSource));
+            syncWorldContainer(player, inventory);
+            if (destContainer != null && destContainer != inventory) {
+                syncWorldContainer(player, destContainer);
             }
+            if (ctx.routingMode() == DisplacedItemRouter.RoutingMode.RETURN_TO_SOURCE
+                    && sourceKey.equals(DisplacedItemRouter.sourceKey(destSource))) {
+                recordDisplaced(player, source, currentMainHand);
+            }
+            player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
+            syncPlayerInventory(player);
+            logLedgerRemove(player, source, extracted);
+            logLedgerInsert(player, destSource, currentMainHand);
+            return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
         }
 
-        inventory.setItem(slot, stackInContainer);
+        int selectedSlot = player.getInventory().getSelectedSlot();
+        for (int i = Math.min(36, player.getInventory().getContainerSize()) - 1; i >= 0; --i) {
+            if (i == selectedSlot) {
+                continue;
+            }
+            ItemStack item = player.getInventory().getItem(i);
+            if (!canReplaceInventoryItem(item)) {
+                continue;
+            }
 
-        if (remainingInContainer.isEmpty()) {
-            for (int i = Math.min(36, player.getInventory().getContainerSize()) - 1; i >= 0; --i) {
-                ItemStack item = player.getInventory().getItem(i);
-                if (!canReplaceInventoryItem(item)) {
-                    continue;
-                }
-
-                for (WorldContainerSource dumpSource : dumps) {
-                    Container dumpInv = getWorldContainerInventory(player, dumpSource);
-                    if (dumpInv != null && canInsertIntoContainer(dumpInv, item)) {
-                        insertIntoContainer(dumpInv, item);
-                        syncWorldContainer(player, dumpInv);
-                        inventory.setItem(slot, ItemStack.EMPTY);
-                        syncWorldContainer(player, inventory);
-                        player.getInventory().setItem(i, currentMainHand);
-                        player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
-                        syncPlayerInventory(player);
-                        logLedgerRemove(player, source, extracted);
-                        logLedgerInsert(player, dumpSource, item);
-                        return true;
-                    }
-                }
-
-                if (!inventory.canPlaceItem(slot, item)) {
-                    continue;
-                }
-
-                recordDisplaced(player, source, item);
-                inventory.setItem(slot, item.copy());
+            if (DisplacedItemRouter.tryInsertDisplaced(ctx, item, resolver, ITEM_STACK_OPS)) {
+                WorldContainerSource destSource = ctx.destinationContainer();
+                Container destContainer = resolvedContainers.get(DisplacedItemRouter.sourceKey(destSource));
                 syncWorldContainer(player, inventory);
+                if (destContainer != null && destContainer != inventory) {
+                    syncWorldContainer(player, destContainer);
+                }
+                if (ctx.routingMode() == DisplacedItemRouter.RoutingMode.RETURN_TO_SOURCE
+                        && sourceKey.equals(DisplacedItemRouter.sourceKey(destSource))) {
+                    recordDisplaced(player, source, item);
+                }
                 player.getInventory().setItem(i, currentMainHand);
                 player.setItemInHand(InteractionHand.MAIN_HAND, extracted);
                 syncPlayerInventory(player);
                 logLedgerRemove(player, source, extracted);
-                logLedgerInsert(player, source, item);
-                return true;
+                logLedgerInsert(player, destSource, item);
+                return DisplacedItemRouter.ExtractionOutcome.SUCCESS;
             }
         }
 
+        // Roll back the tentative extraction so no item is ever lost.
+        inventory.setItem(slot, stackInContainer);
+        if (ctx.insertionStatus() == DisplacedItemRouter.InsertionStatus.PENDING) {
+            ctx.markFailed(currentMainHand);
+        }
+
         LOGGER.debug(
-                "GetWorldContainerStack aborted: player={}, reason=no_valid_destination, pos={}, slot={}, currentHand={}, extracted={}",
+                "GetWorldContainerStack aborted: player={}, reason={}, mode={}, pos={}, slot={}, currentHand={}, extracted={}",
                 player.getName().getString(),
+                ctx.insertionStatus(),
+                ctx.routingMode(),
                 pos,
                 slot,
                 currentMainHand,
                 extracted
         );
-        return false;
+        return ctx.routingMode() == DisplacedItemRouter.RoutingMode.DUMP
+                ? DisplacedItemRouter.ExtractionOutcome.STOPPED_DUMP_FULL
+                : DisplacedItemRouter.ExtractionOutcome.STOPPED_NO_SPACE;
     }
 
     private static ItemStack insertIntoShulker(List<ItemStack> itemStacks, ItemStack toInsert) {
@@ -1689,6 +1868,9 @@ public class Takeitout implements ModInitializer {
         }
 
         BlockPos pos = BlockPos.of(source.position());
+        if (!world.hasChunkAt(pos)) {
+            return null;
+        }
         BlockState state = world.getBlockState(pos);
         Block block = state.getBlock();
         Container inventory = null;
